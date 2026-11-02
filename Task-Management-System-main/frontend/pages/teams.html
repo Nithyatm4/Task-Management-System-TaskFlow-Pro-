@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Teams – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<!-- Create / Edit team -->
+<div class="modal-overlay" id="teamModal">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header"><h3 id="teamModalTitle">New Team</h3><button class="modal-close" onclick="closeModal('teamModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="alert alert-error" style="display:none" id="teamFormError"></div>
+      <div class="form-group"><label>Team Name *</label><input type="text" id="tName" placeholder="e.g. Design Team" /></div>
+      <div class="form-group"><label>Description</label><textarea id="tDesc" rows="2" placeholder="What does this team work on?"></textarea></div>
+      <div class="two-col">
+        <div class="form-group"><label>Department</label><select id="tDepartment"></select></div>
+        <div class="form-group"><label>Team Leader</label><select id="tLeader"></select></div>
+      </div>
+      <div class="form-group">
+        <label>Members <span style="font-weight:400;color:#999">(Ctrl/Cmd-click for multiple)</span></label>
+        <select id="tMembers" multiple size="6" style="width:100%"></select>
+      </div>
+      <p style="font-size:12px;color:#999;margin:0">
+        If you don't pick a leader, the creator becomes the leader. The leader and
+        creator cannot be removed until a new leader is assigned.
+      </p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal('teamModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="saveTeam()">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Members -->
+<div class="modal-overlay" id="membersModal">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header"><h3 id="membersTitle">Members</h3><button class="modal-close" onclick="closeModal('membersModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="filter-bar">
+        <select id="memberPicker" style="flex:1"><option value="">Select a user to add…</option></select>
+        ${canManageMembers ? '<button class="btn btn-primary btn-sm" onclick="addTeamMember()">Add</button>' : ''}
+      </div>
+      <div id="membersList"><div class="loading">Loading…</div></div>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+enforceMustChangePassword();
+renderLayout('Teams', 'Manage teams, leaders and members', 'teams');
+
+const canCreate = hasPermission('team:create');
+const canManage = hasPermission('team:manage');
+const canManageMembers = hasPermission('team:manage_members');
+const me = getUser();
+
+let teams = [];
+
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function teamError(msg) {
+  const el = document.getElementById('teamFormError');
+  el.textContent = msg; el.style.display = msg ? 'block' : 'none';
+}
+
+async function init() {
+  document.getElementById('page-content').innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <h4>${icon('building-2', 15)} Teams</h4>
+        ${canCreate ? '<button class="btn btn-primary btn-sm" onclick="openCreate()">+ New Team</button>' : ''}
+      </div>
+      <div class="card-body" id="teamsBody">
+        <div class="loading">Loading teams…</div>
+      </div>
+    </div>`;
+  await loadTeams();
+}
+
+async function loadTeams() {
+  const body = document.getElementById('teamsBody');
+  try {
+    teams = await apiV1.get('/teams?limit=100');
+    document.getElementById('teamsBody').innerHTML = teams.length === 0
+      ? '<div class="empty-state"><p>No teams yet. Create your first team!</p></div>'
+      : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px">
+          ${teams.map((t) => `
+            <div class="card" style="margin:0">
+              <div class="card-body">
+                <h4 style="font-size:16px;margin-bottom:6px;cursor:pointer" onclick="openMembers(${t.id}, '${t.name.replace(/'/g, '')}')">${t.name}</h4>
+                <p class="text-muted">${t.description || 'No description'}</p>
+                <div class="divider"></div>
+                <div class="text-muted" style="font-size:13px;display:flex;flex-direction:column;gap:4px">
+                  <span>${icon('users', 13)} ${t.memberCount} member${t.memberCount === 1 ? '' : 's'} ·
+                    ${t.leaderName ? 'Leader: ' + t.leaderName : 'No leader'}</span>
+                  ${t.departmentName ? `<span>${icon('building-2', 13)} ${t.departmentName}</span>` : ''}
+                </div>
+                <div class="flex gap-2" style="margin-top:14px">
+                  <button class="btn btn-sm btn-secondary" onclick="openMembers(${t.id}, '${t.name.replace(/'/g, '')}')">Members</button>
+                  ${canManage ? `<button class="btn btn-sm btn-secondary" onclick="openEdit(${t.id})">Edit</button>`
+                      : ''}
+          ${canManage ? `<button class="btn btn-sm btn-danger" onclick="deleteTeam(${t.id})">Delete</button>` : ''}
+                </div>
+              </div>
+            </div>`).join('')}
+        </div>`;
+  } catch (e) {
+    document.getElementById('teamsBody').innerHTML = `<div class="empty-state"><p>${e.message}</p></div>`;
+  }
+}
+
+async function populatePickers(selectedLeader, selectedDep, selectedMembers) {
+  let deptOptions = '<option value="">— None —</option>';
+  let userOptions = '<option value="">— None —</option>';
+  try {
+    const deps = await apiV1.get('/departments?limit=100&isActive=true').catch(() => []);
+    deptOptions += deps.map((d) =>
+      `<option value="${d.id}" ${Number(selectedDep) === d.id ? 'selected' : ''}>${d.name}</option>`).join('');
+  } catch {}
+  try {
+    const users = await apiV1.get('/users/assignable');
+    userOptions += users.map((u) =>
+      `<option value="${u.id}" ${Number(selectedLeader) === u.id ? 'selected' : ''}>${u.name} (${roleLabel(u.role)})</option>`).join('');
+    document.getElementById('tMembers').innerHTML = users
+      .map((u) => {
+        const on = (selectedMembers || []).some((m) => Number(m.id ?? m) === u.id);
+        return `<option value="${u.id}" ${on ? 'selected' : ''}>${u.name} (${roleLabel(u.role)})</option>`;
+      }).join('');
+  } catch {}
+  document.getElementById('tDepartment').innerHTML = deptOptions;
+  document.getElementById('tLeader').innerHTML = userOptions;
+}
+
+let editingTeam = null;
+
+function openCreate() {
+  editingTeam = null;
+  document.getElementById('teamModalTitle').textContent = 'New Team';
+  teamError('');
+  document.getElementById('tName').value = '';
+  document.getElementById('tDesc').value = '';
+  populatePickers(null, null, null);
+  openModal('teamModal');
+}
+
+function openEdit(id) {
+  const t = teams.find((x) => x.id === id);
+  if (!t) return;
+  editingTeam = t;
+  document.getElementById('teamModalTitle').textContent = `Edit ${t.name}`;
+  teamError('');
+  document.getElementById('tName').value = t.name;
+  document.getElementById('tDesc').value = t.description || '';
+  apiV1.get(`/teams/${t.id}/members`).then((rows) => {
+    populatePickers(t.leaderId, t.departmentId, rows);
+  });
+  openModal('teamModal');
+}
+
+async function saveTeam() {
+  teamError('');
+  const memberIds = Array.from(document.getElementById('tMembers').selectedOptions)
+    .map((o) => Number(o.value));
+  const body = {
+    name: document.getElementById('tName').value.trim(),
+    description: document.getElementById('tDesc').value.trim() || null,
+    department_id: document.getElementById('tDepartment').value || null,
+    memberIds,
+  };
+  const leader = document.getElementById('tLeader').value;
+  if (leader) body.leader_id = leader;
+  try {
+    if (editingTeam) {
+      await apiV1.patch(`/teams/${editingTeam.id}`, body);
+    } else {
+      await apiV1.post('/teams', body);
+    }
+    closeModal('teamModal');
+    await loadTeams();
+  } catch (e) { teamError(e.message); }
+}
+
+async function deleteTeam(id) {
+  if (!confirm('Delete this team? Members must be reassigned first if any remain.')) return;
+  try {
+    await apiV1.delete(`/teams/${id}`);
+    await loadTeams();
+  } catch (e) { alert(e.message); }
+}
+
+let openTeamId = null;
+let openTeamName = null;
+async function openMembers(id, name) {
+  openTeamId = id;
+  openTeamName = name;
+  document.getElementById('membersTitle').textContent = `Members — ${name}`;
+  document.getElementById('membersList').innerHTML = '<div class="loading">Loading…</div>';
+  const picker = document.getElementById('memberPicker');
+  picker.innerHTML = '<option value="">Select a user to add…</option>';
+  openModal('membersModal');
+  await Promise.all([renderTeamMembers(id), loadPicker(id)]);
+}
+
+async function renderTeamMembers(id) {
+  try {
+    const rows = await apiV1.get(`/teams/${id}/members`);
+    document.getElementById('membersList').innerHTML = rows.length === 0
+      ? '<div class="empty-state">No members yet. Add them from the picker above.</div>'
+      : rows.map((u) => `
+        <div class="session-row">
+          <div class="avatar-sm" style="width:30px;height:30px;font-size:12px">${u.name.charAt(0).toUpperCase()}</div>
+          <div style="flex:1">
+            <div class="user-cell-name">${u.name} ${u.isLeader ? '<span class="badge badge-todo" style="font-size:10px">Leader</span>' : ''}</div>
+            <div class="user-cell-email">${u.email}${u.departmentName ? ' · ' + u.departmentName : ''}</div>
+          </div>
+          ${canManageMembers && !u.isLeader ? `<button class="btn btn-sm btn-secondary" onclick="removeTeamMember(${id}, ${u.id})">Remove</button>` : ''}
+          ${u.isLeader ? '<span class="text-muted" style="font-size:12px">Leader</span>' : ''}
+        </div>`).join('');
+  } catch (e) {
+    document.getElementById('membersList').innerHTML = `<div style="color:#c0392b">${e.message}</div>`;
+  }
+}
+
+async function loadPicker(id) {
+  const picker = document.getElementById('memberPicker');
+  try {
+    const [all, members] = await Promise.all([
+      apiV1.get('/users/assignable'),
+      apiV1.get(`/teams/${id}/members`),
+    ]);
+    const inTeam = new Set(members.map((m) => m.id));
+    picker.innerHTML = '<option value="">Select a user to add…</option>' +
+      all.filter((u) => !inTeam.has(u.id))
+        .map((u) => `<option value="${u.id}">${u.name}${u.jobTitle ? ' · ' + u.jobTitle : ''}</option>`).join('');
+  } catch (e) {
+    picker.innerHTML = `<option value="">${e.message}</option>`;
+  }
+}
+
+async function addTeamMember() {
+  const userId = document.getElementById('memberPicker').value;
+  if (!userId || !openTeamId) return;
+  try {
+    await apiV1.post(`/teams/${openTeamId}/members`, { user_id: Number(userId) });
+    await Promise.all([renderTeamMembers(openTeamId), loadPicker(openTeamId), loadTeams()]);
+  } catch (e) { alert(e.message); }
+}
+
+async function removeTeamMember(teamId, userId) {
+  try {
+    await apiV1.delete(`/teams/${teamId}/members/${userId}`);
+    await Promise.all([renderTeamMembers(teamId), loadPicker(teamId), loadTeams()]);
+  } catch (e) { alert(e.message); }
+}
+
+init();
+</script>
+</body>
+</html>

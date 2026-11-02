@@ -1,0 +1,182 @@
+# TaskFlow Pro — Task Management System
+
+## Overview
+
+TaskFlow Pro is a project and work management system: tasks with priorities,
+deadlines, statuses, teams, assignments, comments, attachments, notifications,
+activity history and role-based access control.
+
+It began as a student DBMS project and was rebuilt in phases:
+
+1. **Phase 0** — a non-destructive audit of the original code (see `docs/`).
+2. **Phase 1** — a modular-monolith backend with layered modules, validation,
+   centralised error handling, structured logging, rate limiting and an OpenAPI
+   contract, while keeping the existing static frontend working unchanged.
+3. **Phase 2** — the enterprise relational schema: 28 tables, 5 reporting views,
+   trigger-enforced integrity, versioned migrations, reference and demo seeds,
+   and full database documentation (`backend/database/`). The backend keeps
+   running against the expanded schema through compatibility aliases; Phase 3
+   onwards consumes the new tables.
+4. **Phase 3** — authentication, users and organization management: six
+   canonical roles driven by `role_permissions`, server-side sessions bound to
+   JWTs, one-time password resets, hash-chained audit trail, departments module
+   and the first `/api/v1` frontend pages (login, register, users,
+   departments, teams, profile).
+
+The original MySQL target has been replaced by **SQLite** so the system runs with
+no database server, no credentials and no setup beyond `npm install`. The reasoning
+and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
+
+---
+
+## Features
+
+* JWT authentication bound to live server-side sessions (`user_sessions` via
+  the token `jti`), with liveness/revocation checks on every request
+* Six-role enterprise model (`system_admin`, `organization_manager`,
+  `project_manager`, `team_leader`, `employee`, `viewer`) stored canonically and
+  authorised from `role_permissions`; legacy `admin`/`task_manager` inputs are
+  normalised transparently
+* Password lifecycle: self-service change, one-time hashed reset tokens
+  (`password_reset_tokens`), admin-generated temporary passwords, forced change
+  on first sign-in, per-device session listing and revocation
+* Tasks: create, edit, reassign, change status, soft rules for deletion
+* Kanban-oriented statuses (`todo`, `inprogress`, `done`) and priorities, with
+  the full lifecycle (`backlog`, `in_review`, `blocked`, `completed`,
+  `cancelled`) accepted by the schema for Phase 5
+* Projects, project membership and project roles, with database-enforced
+  manager membership
+* Subtasks (self-referencing tasks) and finish-to-start dependencies with
+  circular-dependency prevention and completion blocking
+* Departments (hierarchical, with managers and member assignment) and teams
+  with leaders
+* Time tracking: manual entries, running timers, weekly timesheets
+* Comments (with threaded replies) and file attachments
+* In-app notifications with deduplication and per-user preferences
+* Governance tables: task history, append-only hash-chained audit log, approval workflow,
+  AI recommendation storage
+* Deadline reminder job (due today / due tomorrow), de-duplicated per day
+* Activity log / audit trail
+* Dashboard aggregates computed in SQL, plus five reporting views
+* Versioned API (`/api/v1`) with a compatibility mount (`/api`) for the existing UI
+
+---
+
+## Tech Stack
+
+| Layer | Choice |
+|---|---|
+| Frontend | HTML, CSS, vanilla JavaScript (static, served by Express) |
+| Backend | Node.js ≥ 22.13, Express 4 |
+| Database | SQLite via Node's built-in `node:sqlite` (WAL mode) |
+| Auth | JSON Web Tokens (HS256), bcrypt-family hashing (`bcryptjs`) |
+| Validation | zod |
+| Docs | OpenAPI 3 (`backend/docs/openapi.yaml`) |
+
+---
+
+## Installation
+
+```powershell
+cd Task-Management-System-main
+npm install
+Copy-Item .env.example .env      # then set JWT_SECRET and SEED_ADMIN_PASSWORD
+npm run db:migrate               # creates data/taskflow.sqlite
+npm run db:seed                  # creates the first administrator
+npm run db:seed:reference        # permissions and role grants
+npm run db:seed:demo             # OPTIONAL demo dataset
+npm start                        # http://localhost:5000
+```
+
+Full instructions, including verification and troubleshooting, are in
+[`docs/SETUP.md`](docs/SETUP.md).
+
+---
+
+## Usage
+
+* Sign in at <http://localhost:5000> with the seeded administrator.
+* Create tasks, assign them, set due dates and move them across the board.
+* Administrators manage accounts; task managers manage tasks and teams.
+* Viewers see and update only tasks they created or are assigned to.
+
+The canonical API is under `/api/v1`; interactive documentation lives in
+`backend/docs/openapi.yaml` and the human-readable summary in
+`backend/docs/API.md`.
+
+---
+
+## Project Structure
+
+```
+Task-Management-System-main/
+├── backend/
+│   ├── server.js            bootstrap, fail-fast, graceful shutdown
+│   ├── app.js               Express assembly
+│   ├── config/              env validation, SQLite handle, logger
+│   ├── modules/             auth, users, tasks, teams, notifications, health
+│   ├── middleware/          auth, authorization, validation, errors, uploads
+│   ├── services/            audit, notifications, email, storage
+│   ├── jobs/                deadline reminders
+│   ├── database/            migrations, seeds, migrate/seed/verify/schema, docs
+│   └── docs/                API, OpenAPI, architecture, migration notes
+├── frontend/                static UI
+├── data/                    SQLite database file (git-ignored)
+├── uploads/                 runtime attachments (git-ignored)
+├── docs/                    Phase 0 audit + database decision record
+├── archive/                 pristine copy of the original backend/database
+├── package.json
+├── .env.example
+└── .gitignore
+```
+
+---
+
+## Scripts
+
+| Script | Purpose |
+|---|---|
+| `npm start` | start the server |
+| `npm run dev` | start with `node --watch` |
+| `npm run db:migrate` | create/upgrade the schema |
+| `npm run db:seed` | create the initial administrator |
+| `npm run db:seed:reference` | seed permissions and role grants (idempotent) |
+| `npm run db:seed:demo` | opt-in demo dataset (requires `SEED_DEMO_PASSWORD`) |
+| `npm run db:schema` | regenerate `backend/database/schema.sql` from the live DB |
+| `npm run db:verify` | report schema, indexes, roles, views, triggers, integrity |
+| `npm run check` | syntax-check and load the app without opening a port |
+
+---
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| `docs/EXISTING_SYSTEM_AUDIT.md` | audit of the original project |
+| `docs/EXISTING_ARCHITECTURE.md` | how the original code was wired |
+| `docs/EXISTING_API_INVENTORY.md` | every original endpoint |
+| `docs/DATABASE_AUDIT.md` | original schema analysis |
+| `docs/SECURITY_AUDIT.md` | security findings |
+| `docs/BUG_REGISTER.md` | 35 defects with verification tags |
+| `docs/DATABASE_SQLITE.md` | why SQLite, and the full mapping |
+| `backend/database/FINAL_ER_DIAGRAM.md` | ER diagrams and the FK delete-behaviour matrix |
+| `backend/database/DATABASE_SCHEMA.md` | every table, constraint and derivation rule |
+| `backend/database/SCHEMA_DECISIONS.md` | design decisions and rejected alternatives |
+| `backend/database/INDEXING.md` | indexes, rationale and verified EXPLAIN plans |
+| `backend/database/SAMPLE_QUERIES.md` | reporting and workflow SQL |
+| `backend/database/DATABASE_SETUP.md` | install, upgrade, backup, troubleshooting |
+| `backend/database/seeds/README.md` | seed data inventory |
+| `backend/docs/ARCHITECTURE.md` | the redesigned backend |
+| `backend/docs/API.md` | endpoint reference |
+| `backend/docs/openapi.yaml` | machine-readable contract |
+| `backend/docs/MIGRATION.md` | old → new behaviour changes |
+
+---
+
+## Future Improvements
+
+* Full task lifecycle and kanban transitions (Phase 5)
+* Drag-and-drop board with optimistic updates
+* Normalised tags exposed through the API
+* Pagination and filtering in the UI
+* PostgreSQL adapter for multi-instance deployments

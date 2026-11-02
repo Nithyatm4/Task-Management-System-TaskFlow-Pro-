@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>User Management – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<!-- Create / Edit User -->
+<div class="modal-overlay" id="userModal">
+  <div class="modal" style="max-width:640px">
+    <div class="modal-header"><h3 id="userModalTitle">New User</h3><button class="modal-close" onclick="closeModal('userModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="alert alert-error" style="display:none" id="userFormError"></div>
+      <div class="two-col">
+        <div class="form-group"><label>Full Name *</label><input type="text" id="uName" /></div>
+        <div class="form-group"><label>Email *</label><input type="email" id="uEmail" /></div>
+        <div class="form-group" id="passwordGroup">
+          <label>Initial Password *</label>
+          <input type="text" id="uPassword" placeholder="Min 8 characters" />
+        </div>
+        <div class="form-group">
+          <label>Role *</label>
+          <select id="uRole"></select>
+        </div>
+        <div class="form-group"><label>Department</label><select id="uDepartment"><option value="">— None —</option></select></div>
+        <div class="form-group"><label>Manager</label><select id="uManager"><option value="">— None —</option></select></div>
+        <div class="form-group"><label>Job Title</label><input type="text" id="uJobTitle" /></div>
+        <div class="form-group"><label>Employee Code</label><input type="text" id="uEmployeeCode" /></div>
+        <div class="form-group"><label>Phone</label><input type="text" id="uPhone" /></div>
+        <div class="form-group"><label>Hire Date</label><input type="date" id="uHireDate" /></div>
+        <div class="form-group"><label>Timezone</label><input type="text" id="uTimezone" placeholder="UTC" /></div>
+        <div class="form-group"><label>Capacity (h/week)</label><input type="number" id="uCapacity" min="0" max="168" value="40" /></div>
+        <div class="form-group" id="activeGroup" style="display:none">
+          <label>Status</label>
+          <select id="uActive"><option value="1">Active</option><option value="0">Deactivated</option></select>
+        </div>
+      </div>
+      <p style="font-size:12px;color:#999;margin:0">The new user must change their initial password at first sign-in.</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal('userModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="saveUser()">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- One-time temporary password -->
+<div class="modal-overlay" id="tempPwModal">
+  <div class="modal" style="max-width:460px">
+    <div class="modal-header"><h3>Temporary Password</h3><button class="modal-close" onclick="closeModal('tempPwModal')">✕</button></div>
+    <div class="modal-body">
+      <p>Share this once with <strong id="tempPwUser"></strong>. It is shown only now — it cannot be retrieved again.</p>
+      <div class="temp-password-box" id="tempPwValue"></div>
+      <p style="font-size:12px;color:#999">All their existing sessions were revoked and a password change is forced at next sign-in.</p>
+    </div>
+    <div class="modal-footer"><button class="btn btn-primary" onclick="closeModal('tempPwModal')">Done</button></div>
+  </div>
+</div>
+
+<!-- User activity -->
+<div class="modal-overlay" id="activityModal">
+  <div class="modal" style="max-width:640px">
+    <div class="modal-header"><h3 id="activityTitle">Activity</h3><button class="modal-close" onclick="closeModal('activityModal')">✕</button></div>
+    <div class="modal-body" id="activityBody"><div class="loading">Loading activity…</div></div>
+  </div>
+</div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+if (!hasPermission('user:read:any')) { window.location.href = '/pages/dashboard.html'; }
+renderLayout('User Management', 'Create, edit and deactivate workspace accounts', 'users');
+
+const canCreate = hasPermission('user:create');
+const canUpdate = hasPermission('user:update:any');
+const canDeactivate = hasPermission('user:deactivate');
+
+let users = [];
+let departments = [];
+let editing = null;
+
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function formError(msg) {
+  const el = document.getElementById('userFormError');
+  el.textContent = msg; el.style.display = msg ? 'block' : 'none';
+}
+const avatar = (name) => `<div class="avatar-sm">${(name || '?').charAt(0).toUpperCase()}</div>`;
+const roleBadge = (role) => `<span class="role-badge role-${role}">${roleLabel(role)}</span>`;
+const statusPill = (active) => `<span class="badge ${active ? 'status-pill-active' : 'status-pill-inactive'}">${active ? 'Active' : 'Inactive'}</span>`;
+
+async function init() {
+  document.getElementById('page-content').innerHTML = `
+    <div class="card">
+      <div class="card-header"><h4>${icon('users', 15)} Accounts</h4></div>
+      <div class="card-body">
+        <div class="filter-bar">
+          <input type="text" id="searchBox" placeholder="Search name, email or code…" oninput="loadUsers()" />
+          <select id="roleFilter" onchange="loadUsers()">
+            <option value="">All roles</option>
+            ${ROLE_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}
+          </select>
+          <select id="statusFilter" onchange="loadUsers()">
+            <option value="">All statuses</option>
+            <option value="true">Active</option>
+            <option value="false">Inactive</option>
+          </select>
+          <div class="toolbar-right">
+            ${canCreate ? `<button class="btn btn-primary btn-sm" onclick="openCreate()">+ New User</button>` : ''}
+          </div>
+        </div>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr>
+              <th>User</th><th>Role</th><th>Department</th>
+              <th>Status</th><th>Last Login</th><th>Actions</th>
+            </tr></thead>
+            <tbody id="usersTbody"><tr><td colspan="6" class="loading">Loading users…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+
+  // Non-blocking lookups for the editor dropdowns.
+  apiV1.get('/departments?limit=100&isActive=true')
+    .then((rows) => { departments = rows; refreshDepartmentOptions(); })
+    .catch(() => {});
+
+  await loadUsers();
+
+  const roleSel = document.getElementById('uRole');
+  roleSel.innerHTML = ROLE_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+}
+
+async function loadUsers() {
+  const tbody = document.getElementById('usersTbody');
+  if (!tbody) return;
+  tbody.innerHTML = '<tr><td colspan="6" class="loading">Loading users…</td></tr>';
+  const params = new URLSearchParams({ limit: '100' });
+  const search = document.getElementById('searchBox').value.trim();
+  const role = document.getElementById('roleFilter').value;
+  const status = document.getElementById('statusFilter').value;
+  if (search) params.set('search', search);
+  if (role) params.set('role', role);
+  if (status) params.set('isActive', status);
+  try {
+    const rows = await apiV1.get(`/users?${params}`);
+    users = rows;
+    renderUsers();
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="6" style="color:#c0392b">${e.message}</td></tr>`;
+  }
+}
+
+function renderUsers() {
+  const tbody = document.getElementById('usersTbody');
+  const me = getUser();
+  tbody.innerHTML = users.length === 0
+    ? '<tr><td colspan="6" class="empty-state">No users match the filters.</td></tr>'
+    : users.map((u) => `
+      <tr>
+        <td><div class="user-cell">${avatar(u.name)}<div>
+          <div class="user-cell-name">${u.name} ${u.id === me.id ? '<span class="badge badge-todo" style="font-size:10px">You</span>' : ''}</div>
+          <div class="user-cell-email">${u.email}</div>
+        </div></div></td>
+        <td>${roleBadge(u.role)}</td>
+        <td>${u.departmentName || '—'}</td>
+        <td>${statusPill(u.isActive)}</td>
+        <td style="color:var(--gray)">${u.lastLoginAt ? formatDate(u.lastLoginAt) : 'Never'}</td>
+        <td><div class="flex gap-2">
+          ${canUpdate ? `<button class="btn btn-sm btn-secondary" onclick="openEdit(${u.id})">Edit</button>
+            ${u.isActive && hasPermission('user:update:any') ? `<button class="btn btn-sm btn-secondary" onclick="adminResetPassword(${u.id}, '${u.name.replace(/'/g, '')}')">Reset Password</button>` : ''}
+            ${hasPermission('activity:read:any') ? `<button class="btn btn-sm btn-secondary" onclick="showActivity(${u.id}, '${u.name.replace(/'/g, '')}')">Activity</button>` : ''}` : ''}
+          ${canDeactivate && u.id !== me.id ? `
+            ${u.isActive
+              ? `<button class="btn btn-sm btn-danger" onclick="toggleActive(${u.id}, false)">Deactivate</button>`
+              : `<button class="btn btn-sm btn-success" onclick="toggleActive(${u.id}, true)">Activate</button>`}` : ''}
+        </div></td>
+      </tr>`).join('');
+}
+
+async function toggleActive(id, active) {
+  if (!active && !confirm('Deactivate this user? All their sessions will be revoked.')) return;
+  try {
+    await apiV1.delete(`/users/${id}`);
+    await loadUsers();
+  } catch (e) { alert(e.message); }
+}
+
+function fillUserSelect(sel, includeAll = true) {
+  sel.innerHTML = '<option value="">— None —</option>' +
+    users.map((u) => `<option value="${u.id}">${u.name} (${roleLabel(u.role)})</option>`).join('');
+}
+
+function openCreate() {
+  editing = null;
+  document.getElementById('userModalTitle').textContent = 'New User';
+  formError('');
+  ['uName','uEmail','uPassword','uJobTitle','uEmployeeCode','uPhone','uHireDate','uTimezone'].forEach((id) => { document.getElementById(id).value = ''; });
+  document.getElementById('uCapacity').value = 40;
+  document.getElementById('passwordGroup').style.display = 'block';
+  document.getElementById('activeGroup').style.display = 'none';
+  document.getElementById('uRole').value = 'employee';
+  refreshDepartmentOptions();
+  fillUserSelect(document.getElementById('uManager'));
+  openModal('userModal');
+}
+
+function openEdit(id) {
+  const u = users.find((x) => x.id === id);
+  if (!u) return;
+  editing = u;
+  document.getElementById('userModalTitle').textContent = `Edit ${u.name}`;
+  formError('');
+  document.getElementById('uName').value = u.name;
+  document.getElementById('uEmail').value = u.email;
+  document.getElementById('uRole').value = u.role;
+  document.getElementById('uJobTitle').value = u.jobTitle || '';
+  document.getElementById('uEmployeeCode').value = u.employeeCode || '';
+  document.getElementById('uPhone').value = u.phone || '';
+  document.getElementById('uHireDate').value = u.hireDate ? String(u.hireDate).slice(0, 10) : '';
+  document.getElementById('uTimezone').value = u.timezone || 'UTC';
+  document.getElementById('uCapacity').value = u.capacityHoursPerWeek ?? 40;
+  document.getElementById('uActive').value = u.isActive ? '1' : '0';
+  document.getElementById('passwordGroup').style.display = 'none';
+  document.getElementById('activeGroup').style.display = 'block';
+  refreshDepartmentOptions();
+  document.getElementById('uDepartment').value = u.departmentId || '';
+  fillUserSelect(document.getElementById('uManager'));
+  document.getElementById('uManager').value = u.managerId || '';
+  openModal('userModal');
+}
+
+function refreshDepartmentOptions() {
+  const sel = document.getElementById('uDepartment');
+  const current = sel.value;
+  sel.innerHTML = '<option value="">— None —</option>' +
+    departments.map((d) => `<option value="${d.id}">${d.name}</option>`).join('');
+  sel.value = current;
+}
+
+async function saveUser() {
+  formError('');
+  const body = {
+    name: document.getElementById('uName').value.trim(),
+    email: document.getElementById('uEmail').value.trim(),
+    role: document.getElementById('uRole').value,
+    department_id: document.getElementById('uDepartment').value || null,
+    manager_id: document.getElementById('uManager').value || null,
+    job_title: document.getElementById('uJobTitle').value.trim() || null,
+    employee_code: document.getElementById('uEmployeeCode').value.trim() || null,
+    phone: document.getElementById('uPhone').value.trim() || null,
+    hire_date: document.getElementById('uHireDate').value || null,
+    timezone: document.getElementById('uTimezone').value.trim() || 'UTC',
+    capacity_hours_per_week: Number(document.getElementById('uCapacity').value || 40),
+  };
+  try {
+    if (editing) {
+      body.is_active = document.getElementById('uActive').value === '1';
+      await apiV1.put(`/users/${editing.id}`, body);
+    } else {
+      body.password = document.getElementById('uPassword').value;
+      await apiV1.post('/users', body);
+    }
+    closeModal('userModal');
+    await loadUsers();
+  } catch (e) {
+    formError(e.message);
+  }
+}
+
+async function adminResetPassword(id, name) {
+  if (!confirm(`Generate a one-time temporary password for ${name}? Their current sessions will be revoked.`)) return;
+  try {
+    const data = await apiV1.post(`/users/${id}/reset-password`);
+    document.getElementById('tempPwUser').textContent = name;
+    document.getElementById('tempPwValue').textContent = data.temporaryPassword;
+    openModal('tempPwModal');
+  } catch (e) { alert(e.message); }
+}
+
+async function showActivity(id, name) {
+  document.getElementById('activityTitle').textContent = `Activity — ${name}`;
+  document.getElementById('activityBody').innerHTML = '<div class="loading">Loading…</div>';
+  openModal('activityModal');
+  try {
+    const rows = await apiV1.get(`/users/${id}/activity?limit=25`);
+    document.getElementById('activityBody').innerHTML = rows.length === 0
+      ? '<div class="empty-state">No recorded activity.</div>'
+      : rows.map((a) => `
+        <div class="session-row">
+          <div style="flex:1">
+            <div style="font-weight:600">${(a.action || '').replace(/_/g, ' ')}</div>
+            <div style="color:var(--gray);font-size:12px">${a.entityType || ''} ${a.entityId ? '#' + a.entityId : ''}</div>
+          </div>
+          <div style="color:var(--gray);font-size:12px;white-space:nowrap">${formatDate(a.createdAt)} ${new Date(a.createdAt).toLocaleTimeString()}</div>
+        </div>`).join('');
+  } catch (e) {
+    document.getElementById('activityBody').innerHTML = `<div class="empty-state">${e.message}</div>`;
+  }
+}
+
+init();
+</script>
+</body>
+</html>

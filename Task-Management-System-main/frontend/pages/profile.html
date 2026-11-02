@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Profile – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+const forced = new URLSearchParams(window.location.search).get('must') === '1' || Boolean(getUser()?.mustChangePassword);
+const me = getUser();
+renderLayout('My Profile', forced ? 'You must change your temporary password before continuing' : 'Manage your account settings', 'profile');
+
+let profile = null;
+
+async function init() {
+  try {
+    profile = await apiV1.get('/auth/profile');
+  } catch (e) {
+    profile = { name: me.name, email: me.email, role: me.role };
+  }
+  document.getElementById('page-content').innerHTML = `
+    <div style="max-width:680px;margin:0 auto;display:flex;flex-direction:column;gap:20px">
+      ${forced ? `
+        <div class="alert alert-error" style="display:flex">
+          <div>
+            <strong>Action required.</strong> You are signed in with a temporary password.
+            Set a new password below — other pages stay locked until you do.
+          </div>
+        </div>` : ''}
+
+      <div class="card">
+        <div class="card-header"><h4>${icon('user',15)} Profile Information</h4></div>
+        <div class="card-body">
+          <div style="display:flex;align-items:center;gap:20px;margin-bottom:20px;padding-bottom:20px;border-bottom:1px solid #eee">
+            <div class="avatar-sm" style="width:72px;height:72px;font-size:28px">${me.name.charAt(0).toUpperCase()}</div>
+            <div>
+              <h3 style="font-size:20px">${profile.name}</h3>
+              <p style="color:#777">${profile.email}</p>
+              <span class="role-badge role-${profile.role}" style="margin-top:6px">${roleLabel(profile.role)}</span>
+            </div>
+          </div>
+          <div class="detail-grid">
+            <div><div class="dt">JOB TITLE</div><div class="dd">${profile.jobTitle || '—'}</div></div>
+            <div><div class="dt">EMPLOYEE CODE</div><div class="dd">${profile.employeeCode || '—'}</div></div>
+            <div><div class="dt">DEPARTMENT</div><div class="dd">${profile.departmentName || '—'}</div></div>
+            <div><div class="dt">REPORTS TO</div><div class="dd">${profile.managerName || '—'}</div></div>
+            <div><div class="dt">PHONE</div><div class="dd">${profile.phone || '—'}</div></div>
+            <div><div class="dt">TIMEZONE</div><div class="dd">${profile.timezone || 'UTC'}</div></div>
+            <div><div class="dt">CAPACITY</div><div class="dd">${profile.capacityHoursPerWeek ?? '—'} h / week</div></div>
+            <div><div class="dt">HIRED</div><div class="dd">${profile.hireDate ? formatDate(profile.hireDate) : '—'}</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="contactCard">
+        <div class="card-header"><h4>${icon('settings',15)} Contact & Preferences</h4></div>
+        <div class="card-body">
+          <div class="alert alert-error" style="display:none" id="prefErr"></div>
+          <div class="alert alert-success" style="display:none" id="prefOk"></div>
+          <div class="two-col">
+            <div class="form-group"><label>Phone</label><input type="text" id="pPhone" value="${profile.phone || ''}" /></div>
+            <div class="form-group"><label>Timezone (IANA)</label><input type="text" id="pTimezone" value="${profile.timezone || 'UTC'}" placeholder="Europe/London" /></div>
+          </div>
+          <button class="btn btn-secondary" style="width:auto" onclick="savePrefs()">Save Preferences</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h4>${icon('lock',15)} ${forced ? 'Set a New Password' : 'Change Password'}</h4></div>
+        <div class="card-body">
+          <div class="alert alert-error" style="display:none" id="pwErr"></div>
+          <div class="alert alert-success" style="display:none" id="pwOk"></div>
+          <div class="form-group"><label>Current Password</label><input type="password" id="curPw" autocomplete="current-password" /></div>
+          <div class="two-col">
+            <div class="form-group"><label>New Password</label><input type="password" id="newPw" autocomplete="new-password" /></div>
+            <div class="form-group"><label>Confirm New Password</label><input type="password" id="conPw" autocomplete="new-password" /></div>
+          </div>
+          <button class="btn btn-primary" style="width:auto" onclick="changePass()">Update Password</button>
+          <p style="font-size:12px;color:#999;margin-top:10px">Changing your password signs out every other session.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h4>${icon('clock',15)} Active Sessions</h4>
+          <button class="btn btn-danger btn-sm" style="width:auto" onclick="logoutAllDevices()">Sign Out All Devices</button>
+        </div>
+        <div class="card-body"><div id="sessionsList"><div class="loading">Loading sessions…</div></div></div>
+      </div>
+    </div>`;
+  loadSessions();
+}
+
+function msg(id, text) {
+  const el = document.getElementById(id);
+  el.textContent = text; el.style.display = text ? 'flex' : 'none';
+}
+
+async function savePrefs() {
+  msg('prefErr', ''); msg('prefOk', '');
+  try {
+    const data = await apiV1.put('/auth/profile', {
+      phone: document.getElementById('pPhone').value.trim() || null,
+      timezone: document.getElementById('pTimezone').value.trim() || 'UTC',
+    });
+    profile = data;
+    msg('prefOk', 'Preferences saved.');
+  } catch (e) { msg('prefErr', e.message); }
+}
+
+async function changePass() {
+  msg('pwErr', ''); msg('pwOk', '');
+  const cur = document.getElementById('curPw').value;
+  const nw = document.getElementById('newPw').value;
+  const con = document.getElementById('conPw').value;
+  if (!cur || !nw) { msg('pwErr', 'Fill in both password fields'); return; }
+  if (nw !== con) { msg('pwErr', 'New passwords do not match'); return; }
+  try {
+    await apiV1.put('/auth/change-password', { currentPassword: cur, newPassword: nw });
+    ['curPw','newPw','conPw'].forEach((id) => { document.getElementById(id).value = ''; });
+    msg('pwOk', forced ? 'Password updated. Loading your workspace…' : 'Password updated. Other sessions were signed out.');
+    // Refresh the stored user so the forced-change banner disappears.
+    const fresh = await apiV1.get('/auth/profile');
+    const user = getUser();
+    user.mustChangePassword = fresh.mustChangePassword === true;
+    localStorage.setItem('tf_user', JSON.stringify(user));
+    setTimeout(() => { window.location.href = '/pages/dashboard.html'; }, forced ? 900 : 400);
+  } catch (e) { msg('pwErr', e.message); }
+}
+
+async function loadSessions() {
+  try {
+    const sessions = await apiV1.get('/auth/sessions');
+    document.getElementById('sessionsList').innerHTML = sessions.length === 0
+      ? '<div class="empty-state">No active sessions found.</div>'
+      : sessions.map((s) => `
+        <div class="session-row">
+          <div style="flex:1">
+            <div class="user-cell-name">${(s.userAgent || 'Unknown device').slice(0, 70)}</div>
+            <div class="user-cell-email">
+              ${s.ipAddress || 'IP hidden'} · Last active ${s.lastUsedAt ? formatDate(s.lastUsedAt) + ' ' + new Date(s.lastUsedAt).toLocaleTimeString() : '—'}
+              · expires ${formatDate(s.expiresAt)}
+            </div>
+          </div>
+          ${s.current ? '<span class="session-current">THIS DEVICE</span>'
+            : `<button class="btn btn-sm btn-secondary" style="width:auto" onclick="revokeSession(${s.id})">Revoke</button>`}
+        </div>`).join('');
+  } catch (e) {
+    document.getElementById('sessionsList').innerHTML = `<div style="color:#c0392b">${e.message}</div>`;
+  }
+}
+
+async function revokeSession(id) {
+  try {
+    await apiV1.delete(`/auth/sessions/${id}`);
+    await loadSessions();
+  } catch (e) { alert(e.message); }
+}
+
+async function logoutAllDevices() {
+  if (!confirm('Sign out the current session and every other device?')) return;
+  try {
+    await apiV1.post('/auth/logout-all');
+  } catch {}
+  clearSession();
+  window.location.href = '/index.html';
+}
+
+init();
+</script>
+</body>
+</html>

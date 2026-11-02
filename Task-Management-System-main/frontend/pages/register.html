@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Register – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="auth-wrapper">
+  <div class="auth-card">
+    <div class="auth-logo"><h1>Task<span>Flow</span> Pro</h1><p>Create your account</p></div>
+    <div class="alert alert-error" style="display:none" id="errorMsg"></div>
+    <div class="form-group"><label>Full Name</label><input type="text" id="name" placeholder="John Doe" autocomplete="name" /></div>
+    <div class="form-group"><label>Email Address</label><input type="email" id="email" placeholder="you@example.com" autocomplete="email" /></div>
+    <div class="form-group"><label>Password</label><input type="password" id="password" placeholder="Min 8 characters" autocomplete="new-password" /></div>
+    <p style="font-size:12px;color:#999;margin:0 0 16px">
+      Self-service accounts start with the <strong>Viewer</strong> role.
+      An administrator can assign a higher role afterwards.
+    </p>
+    <button class="btn btn-primary" id="regBtn" onclick="doRegister()">Create Account</button>
+    <div class="auth-link">Already have an account? <a href="/index.html">Sign in</a></div>
+  </div>
+</div>
+<script src="/assets/js/api.js"></script>
+<script>
+  requireGuest();
+
+  function error(msg) { const el = document.getElementById('errorMsg'); el.textContent = msg; el.style.display = 'block'; }
+
+  async function doRegister() {
+    const name = document.getElementById('name').value.trim();
+    const email = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value;
+    const btn = document.getElementById('regBtn');
+    document.getElementById('errorMsg').style.display = 'none';
+    if (!name || name.length < 2) { error('Please enter your full name'); return; }
+    if (!email) { error('Please enter your email'); return; }
+    if (!password || password.length < 8) { error('Password must be at least 8 characters'); return; }
+    btn.textContent = 'Creating...'; btn.disabled = true;
+    try {
+      // The server forces the role to `viewer`; it is not accepted from the client.
+      const data = await apiV1.post('/auth/register', { name, email, password });
+      saveSession(data.token, data.user);
+      window.location.href = '/pages/dashboard.html';
+    } catch (e) {
+      error(e.message);
+      btn.textContent = 'Create Account'; btn.disabled = false;
+    }
+  }
+
+  document.addEventListener('keydown', e => { if (e.key === 'Enter') doRegister(); });
+</script>
+</body>
+</html>

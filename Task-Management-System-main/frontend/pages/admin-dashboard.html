@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Dashboard – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+enforceMustChangePassword();
+const me = getUser();
+if (!hasPermission('task:read:any')) window.location.href = '/pages/dashboard.html';
+renderLayout('Admin Dashboard', 'Workspace-wide overview', 'dashboard');
+
+async function init() {
+  const content = document.getElementById('page-content');
+  try {
+    const tasks = await apiV1.get('/tasks');
+    const total = tasks.length;
+    const todo = tasks.filter((t) => t.status === 'todo').length;
+    const inprogress = tasks.filter((t) => t.status === 'inprogress').length;
+    const done = tasks.filter((t) => t.status === 'done').length;
+
+    let userCount = null;
+    if (hasPermission('user:read:any')) {
+      try { userCount = (await apiV1.get('/users?limit=1')).total ?? null; } catch {}
+    }
+
+    content.innerHTML = `
+      <div class="stats-grid">
+        ${userCount !== null ? `
+        <div class="stat-card blue"><div class="stat-icon">${icon('users',24)}</div>
+          <div class="stat-info"><p>Total Users</p><h2>${userCount}</h2></div></div>` : ''}
+        <div class="stat-card blue"><div class="stat-icon">${icon('clipboard-list',24)}</div>
+          <div class="stat-info"><p>Total Tasks</p><h2>${total}</h2></div></div>
+        <div class="stat-card orange"><div class="stat-icon">${icon('zap',24)}</div>
+          <div class="stat-info"><p>In Progress</p><h2>${inprogress}</h2></div></div>
+        <div class="stat-card green"><div class="stat-icon">${icon('check-circle',24)}</div>
+          <div class="stat-info"><p>Completed</p><h2>${done}</h2></div></div>
+        <div class="stat-card blue"><div class="stat-icon">${icon('list',24)}</div>
+          <div class="stat-info"><p>To Do</p><h2>${todo}</h2></div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h4>${icon('clipboard-list',15)} Recent Tasks</h4>
+          <button class="btn btn-secondary btn-sm" onclick="navigate('tasks')">Manage →</button>
+        </div>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Title</th><th>Priority</th><th>Status</th><th>Assigned To</th><th>Due Date</th><th>Action</th></tr></thead>
+            <tbody>
+              ${tasks.slice(0, 10).map((t) => `
+                <tr>
+                  <td class="task-title">${t.title}</td>
+                  <td>${priorityBadge(t.priority)}</td>
+                  <td>${statusBadge(t.status)}</td>
+                  <td>${t.assigneeName || t.assignee_name || '—'}</td>
+                  <td>${formatDate(t.dueDate || t.due_date)}</td>
+                  <td><button class="btn btn-sm btn-secondary" onclick="window.location='/pages/task-detail.html?id=${t.id}'">View</button></td>
+                </tr>`).join('') || '<tr><td colspan="6" class="empty-state">No tasks yet.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  } catch (e) {
+    content.innerHTML = `<div class="empty-state"><p>${e.message}</p></div>`;
+  }
+}
+
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,242 @@
+# TaskFlow Pro — Setup
+
+Enterprise project and work management system. Node.js + Express + SQLite.
+
+> **Read first:** `docs/EXISTING_SYSTEM_AUDIT.md` is the audit of the project as it
+> was received (it used MySQL). `backend/docs/ARCHITECTURE.md` describes the
+> redesigned backend. `docs/DATABASE_SQLITE.md` explains the move to SQLite.
+> The Phase 2 schema is documented in `backend/database/` (ER diagram, table
+> reference, decisions, indexing, sample queries, operations).
+> `backend/docs/API.md` and `backend/docs/openapi.yaml` are the API contract.
+
+---
+
+## Prerequisites
+
+| Requirement | Version |
+|---|---|
+| Node.js | ≥ 22.13 (verified on 24.14.0) |
+| npm | ≥ 9 (verified on 11.16.0) |
+| Database server | **none** — SQLite is embedded in Node |
+
+Node 22.13 is the first release where `node:sqlite` is available without a CLI
+flag. The application prints an `ExperimentalWarning` on Node versions that still
+emit it; the npm scripts suppress it with `--disable-warning=ExperimentalWarning`.
+
+---
+
+## 1. Install
+
+```powershell
+cd "D:\OneDrive\Documents\Default Project\Task-Management-System-main"
+npm install
+```
+
+There is no database driver to compile and no database to install.
+
+## 2. Configure
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Then edit `.env`:
+
+| Variable | Required | Notes |
+|---|---|---|
+| `JWT_SECRET` | **yes** | ≥ 32 chars. Generate: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
+| `DB_FILE` | no | default `data/taskflow.sqlite`. Relative paths resolve from the project root |
+| `DB_BUSY_TIMEOUT_MS` | no | default `5000` — how long a writer waits for the file lock |
+| `PORT` | no | default `5000` |
+| `SEED_ADMIN_PASSWORD` | for seeding | ≥ 8 chars |
+| `SEED_DEMO_PASSWORD` | for demo seeding | ≥ 8 chars; local development only |
+
+The app **refuses to start** if a required variable is missing, and it tells you
+which ones in one block. This is deliberate: the original build started happily
+and then failed at request time.
+
+`.env` and `data/` are git-ignored. Never commit either.
+
+## 3. Create the schema
+
+```powershell
+npm run db:migrate
+```
+
+Creates the database **file** if it does not exist, applies every migration
+(`001`–`006`), and records it in a `schema_migrations` ledger. Safe to re-run and
+safe on an existing file.
+
+The result is 28 tables, 5 reporting views and 20 triggers.
+
+## 4. Seed
+
+```powershell
+npm run db:seed:reference   # permissions + role grants (idempotent)
+npm run db:seed             # first administrator
+npm run db:seed:demo        # OPTIONAL demo dataset
+```
+
+`db:seed` never prints the password it set (Phase 3 change: secrets stay in
+`.env` via `SEED_ADMIN_PASSWORD`). Change the password after the first sign-in
+if you seeded with a temporary value.
+
+`db:seed:demo` needs `SEED_DEMO_PASSWORD` (≥ 8 chars). It creates departments,
+teams, seven users covering every enterprise role except `system_admin`, four
+projects, fourteen tasks (with subtasks and dependencies), timesheets, a running
+timer, notifications, an approval and an AI recommendation. It refuses to run in
+production unless `SEED_DEMO_FORCE=true`, and skips when projects already exist.
+
+> The admin seed is the **only** way to obtain a `system_admin`. Public
+> registration always produces a `viewer` — the original build let anonymous
+> visitors pick `admin` from a dropdown, which was a complete takeover (see
+> `SECURITY_AUDIT.md` SEC-01). Higher roles are granted afterwards by an
+> administrator through User Management (`POST /api/v1/users`).
+
+## 5. Start
+
+```powershell
+npm start          # production-style
+npm run dev        # restarts on file change
+```
+
+Expected output:
+
+```
+  TaskFlow Pro · Enterprise Project & Work Management
+  environment   development
+  listening     http://localhost:5000  (port 5000)
+  database      SQLite 3.51.2  ·  taskflow.sqlite
+  file          …\Task-Management-System-main\data\taskflow.sqlite
+  schema        28 tables  ·  6 ms
+  uploads       …\Task-Management-System-main\uploads
+  e-mail        disabled (in-app notifications only)
+  jobs          0 8 * * * (Asia/Kolkata)
+
+  API           http://localhost:5000/api/v1
+  Health        http://localhost:5000/api/health/ready
+```
+
+### Accounts, sessions and password resets (Phase 3)
+
+* Registration (`/pages/register.html`) always creates a `viewer` account.
+* Every sign-in creates a row in `user_sessions`; `GET /api/v1/auth/sessions`
+  lists the caller's devices and each can be revoked, on the Profile page.
+* "Forgot password" issues a **one-time** hashed token (60-minute TTL) and
+  e-mails the reset link if SMTP is configured (`SMTP_*` in `.env`); the token
+  itself is deliberately never logged or returned, so without e-mail delivery a
+  reset must be performed by an administrator via "Reset password".
+* "Reset password" on a user card generates a single-use temporary password;
+  that user must set a new password at next sign-in (`must_change_password`).
+* Password changes, role changes and deactivation revoke the user's sessions
+  immediately.
+
+Open <http://localhost:5000> and sign in with the seeded account.
+
+If the schema is missing the process exits with:
+
+```
+  The database is not initialised: 28 table(s) missing.
+  Run `npm run db:migrate`, then start the server again.
+```
+
+## 6. Verify
+
+```powershell
+npm run db:verify
+```
+
+Prints engine and file, journal mode, tables with row counts, foreign keys,
+expected indexes, the six roles, permission/grants counts, reporting views,
+business-rule triggers, NOT NULL coverage, account counts, hash formats and the
+result of `PRAGMA integrity_check` / `PRAGMA foreign_key_check`. Exits non-zero
+if anything is wrong.
+
+```powershell
+curl http://localhost:5000/api/health/ready
+```
+
+`200` when the database file is readable and the schema is complete; `503` with
+`missingTables` when it is not.
+
+---
+
+## Scripts
+
+| Script | Purpose |
+|---|---|
+| `npm start` | start the server |
+| `npm run dev` | start with `node --watch` |
+| `npm run db:migrate` | create/upgrade the schema |
+| `npm run db:seed` | create the initial administrator |
+| `npm run db:seed:reference` | seed permissions and role grants |
+| `npm run db:seed:demo` | opt-in demo dataset |
+| `npm run db:schema` | regenerate the consolidated `schema.sql` |
+| `npm run db:verify` | report schema, indexes, roles, views, triggers and integrity |
+| `npm run check` | syntax-check and load the app without opening a port |
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `✖ Invalid environment configuration` | `.env` missing or incomplete | the message lists every missing variable |
+| `startup.schema_incomplete` | migration not run | `npm run db:migrate` |
+| `startup.database_unreachable` | `DB_FILE` directory is not writable, or the file is read-only | check the path and file permissions |
+| `SQLITE_BUSY` / `503 DATABASE_UNAVAILABLE` | another process holds the write lock longer than `DB_BUSY_TIMEOUT_MS` | usually a second `npm start`; stop it, or raise the timeout |
+| `SQLITE_CANTOPEN` | the parent directory does not exist and cannot be created | point `DB_FILE` at a writable location |
+| Login returns `401` for a known-good account | legacy rows whose hash is not bcrypt | `npm run db:verify` reports the offending hash prefixes; reset those passwords |
+| `429 Too many attempts` | auth rate limiter | wait for the window, or raise `AUTH_RATE_LIMIT_MAX` |
+| Upload rejected with `415` | extension not on the allow-list, or content does not match the extension | the message names the detected family |
+| `EADDRINUSE` on 5000 | port taken | change `PORT` |
+
+---
+
+## Layout
+
+```
+Task-Management-System-main/
+├── backend/                  redesigned modular monolith
+│   ├── server.js             bootstrap
+│   ├── app.js                Express assembly
+│   ├── config/ modules/ middleware/ services/ jobs/ utils/ validators/
+│   ├── database/             migrations, seeds, migrate/seed/verify/schema, docs
+│   └── docs/                 API.md, openapi.yaml, ARCHITECTURE.md, MIGRATION.md
+├── frontend/                 unchanged static UI (runs against /api)
+├── database/schema.sql       original MySQL DDL, kept for reference
+├── data/                     SQLite database file (git-ignored)
+├── docs/                     Phase 0 audit + database decision record
+├── archive/                  pristine copy of the original backend + database
+├── uploads/                  runtime attachments (git-ignored)
+├── package.json
+├── .env.example
+└── .gitignore
+```
+
+## Backups
+
+The entire database is one file (`data/taskflow.sqlite`) plus its write-ahead log
+while the server is running. For a consistent copy while the app is running:
+
+```powershell
+node -e "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync('data/taskflow.sqlite'); db.exec(\"VACUUM INTO 'data/backup.sqlite'\"); db.close();"
+```
+
+Or stop the server and copy `taskflow.sqlite` (the `-wal` and `-shm` files are
+transient). See `docs/DATABASE_SQLITE.md`.
+
+## Security notes for operators
+
+- Serve behind TLS. The API is bearer-token based and the token is as sensitive as
+  the password.
+- Set `CORS_ORIGINS` to your real origin list when the frontend is hosted
+  separately.
+- The SQLite file contains password hashes and all business data. Restrict it to
+  the account that runs the service; it is never served by the HTTP layer.
+- `EMAIL_ENABLED=false` is safe: notifications stay in-app.
+- Rate limits default to 300 requests / 15 min / IP, and 10 failed auth attempts /
+  15 min / IP. Tune with the `RATE_LIMIT_*` variables.
+- Uploads are capped at 10 MB and validated by content, but they are still
+  untrusted bytes. Keep `UPLOAD_DIR` outside the web root in production and serve
+  through a reverse proxy that enforces `Content-Disposition`.

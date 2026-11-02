@@ -1,0 +1,35 @@
+{
+  "name": "taskflow-pro",
+  "version": "2.2.0",
+  "description": "TaskFlow Pro — enterprise project and work management system (modular monolith backend, SQLite, Phase 2 schema)",
+  "private": true,
+  "license": "UNLICENSED",
+  "main": "backend/server.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning backend/server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch backend/server.js",
+    "db:migrate": "node --disable-warning=ExperimentalWarning backend/database/migrate.js",
+    "db:seed": "node --disable-warning=ExperimentalWarning backend/database/seed.js",
+    "db:seed:reference": "node --disable-warning=ExperimentalWarning backend/database/seed-reference.js",
+    "db:seed:demo": "node --disable-warning=ExperimentalWarning backend/database/seeds/002_demo_data.js",
+    "db:schema": "node --disable-warning=ExperimentalWarning backend/database/dump-schema.js",
+    "db:verify": "node --disable-warning=ExperimentalWarning backend/database/verify.js",
+    "check": "node --disable-warning=ExperimentalWarning --check backend/server.js && node --disable-warning=ExperimentalWarning -e \"require('./backend/app')\""
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "express-rate-limit": "^7.4.0",
+    "helmet": "^7.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^2.0.1",
+    "node-cron": "^3.0.3",
+    "nodemailer": "^6.9.14",
+    "zod": "^3.23.8"
+  }
+}

@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Departments – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<!-- Create / Edit department -->
+<div class="modal-overlay" id="depModal">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header"><h3 id="depModalTitle">New Department</h3><button class="modal-close" onclick="closeModal('depModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="alert alert-error" style="display:none" id="depFormError"></div>
+      <div class="form-group"><label>Name *</label><input type="text" id="dName" /></div>
+      <div class="form-group"><label>Code</label><input type="text" id="dCode" maxlength="20" placeholder="e.g. ENG" /></div>
+      <div class="form-group"><label>Description</label><textarea id="dDesc" rows="3"></textarea></div>
+      <div class="two-col">
+        <div class="form-group"><label>Manager</label><select id="dManager"></select></div>
+        <div class="form-group"><label>Parent Department</label><select id="dParent"></select></div>
+        <div class="form-group" id="depActiveGroup" style="display:none">
+          <label>Status</label>
+          <select id="dActive"><option value="1">Active</option><option value="0">Deactivated</option></select>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal('depModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="saveDepartment()">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Members -->
+<div class="modal-overlay" id="membersModal">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header"><h3 id="membersTitle">Members</h3><button class="modal-close" onclick="closeModal('membersModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="filter-bar">
+        <select id="memberPicker" style="flex:1"><option value="">Select an employee to add…</option></select>
+        <button class="btn btn-primary btn-sm" onclick="assignMember()">Add</button>
+      </div>
+      <div id="membersList"><div class="loading">Loading…</div></div>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+if (!hasPermission('department:read')) { window.location.href = '/pages/dashboard.html'; }
+renderLayout('Departments', 'Organizational structure and staffing', 'departments');
+
+const canCreate = hasPermission('department:create');
+const canUpdate = hasPermission('department:update');
+const canDelete = hasPermission('department:delete');
+
+let departments = [];
+
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function depError(msg) {
+  const el = document.getElementById('depFormError');
+  el.textContent = msg; el.style.display = msg ? 'block' : 'none';
+}
+
+async function init() {
+  document.getElementById('page-content').innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <h4>${icon('building-2', 15)} Departments (<span id="depCount">…</span>)</h4>
+        ${canCreate ? '<button class="btn btn-primary btn-sm" onclick="openCreate()">+ New Department</button>' : ''}
+      </div>
+      <div class="card-body">
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Name</th><th>Manager</th><th>Parent</th><th>Members</th><th>Teams</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody id="depTbody"><tr><td colspan="7" class="loading">Loading departments…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+  await loadDepartments();
+}
+
+async function loadDepartments() {
+  const tbody = document.getElementById('depTbody');
+  tbody.innerHTML = '<tr><td colspan="7" class="loading">Loading…</td></tr>';
+  try {
+    departments = await apiV1.get('/departments');
+    document.getElementById('depCount').textContent = String(departments.length);
+    renderDepartments();
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="7" style="color:#c0392b">${e.message}</td></tr>`;
+  }
+}
+
+function renderDepartments() {
+  const tbody = document.getElementById('depTbody');
+  tbody.innerHTML = departments.length === 0
+    ? '<tr><td colspan="7" class="empty-state">No departments yet.</td></tr>'
+    : departments.map((d) => `
+      <tr>
+        <td>
+          <div class="user-cell-name">${d.name}${d.code ? ` <span class="text-muted" style="font-weight:400;font-size:12px">(${d.code})</span>` : ''}</div>
+          <div class="user-cell-email">${d.description || ''}</div>
+        </td>
+        <td>${d.managerName || '—'}</td>
+        <td>${d.parentName || '—'}</td>
+        <td>${d.memberCount}</td>
+        <td>${d.teamCount}</td>
+        <td><span class="badge ${d.isActive ? 'status-pill-active' : 'status-pill-inactive'}">${d.isActive ? 'Active' : 'Inactive'}</span></td>
+        <td><div class="flex gap-2">
+          <button class="btn btn-sm btn-secondary" onclick="openMembers(${d.id}, '${d.name.replace(/'/g, '')}')">Members</button>
+          ${canUpdate ? `<button class="btn btn-sm btn-secondary" onclick="openEdit(${d.id})">Edit</button>` : ''}
+          ${canDelete && d.isActive ? `<button class="btn btn-sm btn-danger" onclick="archiveDepartment(${d.id})">Archive</button>` : ''}
+        </div></td>
+      </tr>`).join('');
+}
+
+async function ensureUsersForPickers() {
+  if (window._allUsers) return;
+  try { window._allUsers = await apiV1.get('/users/assignable'); }
+  catch (e) { window._allUsers = []; }
+}
+
+let editingDepId = null;
+
+function openCreate() {
+  editingDepId = null;
+  document.getElementById('depModalTitle').textContent = 'New Department';
+  depError('');
+  ['dName','dCode','dDesc'].forEach((id) => { document.getElementById(id).value = ''; });
+  document.getElementById('depActiveGroup').style.display = 'none';
+  fillPickers(null, null);
+  openModal('depModal');
+}
+
+function openEdit(id) {
+  const d = departments.find((x) => x.id === id);
+  if (!d) return;
+  editingDepId = id;
+  document.getElementById('depModalTitle').textContent = `Edit ${d.name}`;
+  depError('');
+  document.getElementById('dName').value = d.name;
+  document.getElementById('dCode').value = d.code || '';
+  document.getElementById('dDesc').value = d.description || '';
+  document.getElementById('dActive').value = d.isActive ? '1' : '0';
+  document.getElementById('depActiveGroup').style.display = 'block';
+  fillPickers(d.managerId, d.parentId, id);
+  openModal('depModal');
+}
+
+function fillPickers(managerId, parentId, excludeDepId) {
+  ensureUsersForPickers().then(() => {
+    document.getElementById('dManager').innerHTML = (window._allUsers || []).length === 0
+      ? '<option value="">— None —</option>'
+      : '<option value="">— None —</option>' + (window._allUsers || [])
+        .map((u) => `<option value="${u.id}" ${Number(managerId) === u.id ? 'selected' : ''}>${u.name} (${roleLabel(u.role)})</option>`).join('');
+    document.getElementById('dParent').innerHTML = '<option value="">— None —</option>' +
+      departments
+        .filter((d) => d.id !== excludeDepId)
+        .map((d) => `<option value="${d.id}" ${Number(parentId) === d.id ? 'selected' : ''}>${d.name}</option>`).join('');
+  });
+}
+
+async function saveDepartment() {
+  depError('');
+  const body = {
+    name: document.getElementById('dName').value.trim(),
+    code: document.getElementById('dCode').value.trim() || null,
+    description: document.getElementById('dDesc').value.trim() || null,
+    manager_id: document.getElementById('dManager').value || null,
+    parent_id: document.getElementById('dParent').value || null,
+  };
+  try {
+    if (editingDepId) {
+      body.is_active = document.getElementById('dActive').value === '1';
+      await apiV1.patch(`/departments/${editingDepId}`, body);
+    } else {
+      await apiV1.post('/departments', body);
+    }
+    closeModal('depModal');
+    await loadDepartments();
+  } catch (e) { depError(e.message); }
+}
+
+async function archiveDepartment(id) {
+  if (!confirm('Archive (soft-delete) this department? It can be re-activated from Edit.')) return;
+  try {
+    await apiV1.delete(`/departments/${id}`);
+    await loadDepartments();
+  } catch (e) { alert(e.message); }
+}
+
+let openMembersDepId = null;
+async function openMembers(id, name) {
+  openMembersDepId = id;
+  document.getElementById('membersTitle').textContent = `Members — ${name}`;
+  document.getElementById('membersList').innerHTML = '<div class="loading">Loading…</div>';
+  openModal('membersModal');
+  await Promise.all([renderMembers(id), loadMemberPicker(id)]);
+}
+
+async function renderMembers(id) {
+  try {
+    const rows = await apiV1.get(`/departments/${id}/members`);
+    document.getElementById('membersList').innerHTML = rows.length === 0
+      ? '<div class="empty-state">No members assigned. Use the picker above.</div>'
+      : rows.map((u) => `
+        <div class="session-row">
+          <div style="flex:1">
+            <div class="user-cell-name">${u.name} ${roleBadge(u.role)}</div>
+            <div class="user-cell-email">${u.email}${u.jobTitle ? ' · ' + u.jobTitle : ''}</div>
+          </div>
+          ${canUpdate ? `<button class="btn btn-sm btn-secondary" onclick="removeMember(${id}, ${u.id})">Remove</button>` : ''}
+        </div>`).join('');
+  } catch (e) {
+    document.getElementById('membersList').innerHTML = `<div style="color:#c0392b">${e.message}</div>`;
+  }
+}
+
+async function loadMemberPicker(id) {
+  const picker = document.getElementById('memberPicker');
+  picker.value = '';
+  try {
+    const [all, members] = await Promise.all([
+      apiV1.get('/users/assignable'),
+      apiV1.get(`/departments/${id}/members`),
+    ]);
+    const inDep = new Set(members.map((m) => m.id));
+    picker.innerHTML = '<option value="">Select an employee to add…</option>' +
+      all.filter((u) => !inDep.has(u.id))
+        .map((u) => `<option value="${u.id}">${u.name}${u.jobTitle ? ' · ' + u.jobTitle : ''}</option>`).join('');
+  } catch (e) {
+    picker.innerHTML = `<option value="">${e.message}</option>`;
+  }
+}
+
+async function assignMember() {
+  const userId = document.getElementById('memberPicker').value;
+  if (!userId || !openMembersDepId) return;
+  try {
+    await apiV1.post(`/departments/${openMembersDepId}/members`, { user_id: Number(userId) });
+    await Promise.all([renderMembers(openMembersDepId), loadMemberPicker(openMembersDepId), loadDepartments()]);
+  } catch (e) { alert(e.message); }
+}
+
+async function removeMember(depId, userId) {
+  try {
+    await apiV1.delete(`/departments/${depId}/members/${userId}`);
+    await Promise.all([renderMembers(depId), loadMemberPicker(depId), loadDepartments()]);
+  } catch (e) { alert(e.message); }
+}
+
+init();
+</script>
+</body>
+</html>

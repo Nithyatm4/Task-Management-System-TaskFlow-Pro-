@@ -1,0 +1,778 @@
+openapi: 3.0.3
+info:
+  title: TaskFlow Pro API
+  version: 1.0.0
+  description: |
+    Enterprise project and work management API.
+
+    Two mounts serve the same handlers:
+
+    * `/api/v1` — canonical, uses the standard envelope documented here.
+    * `/api`    — legacy compatibility mount used by the frontend that ships with
+                  this repository. Responses are reshaped to the original contract
+                  (bare arrays, `{ message }` objects). New clients must use
+                  `/api/v1`.
+
+    Every response carries `X-Request-Id`, which also appears as `requestId` in
+    error bodies and in the corresponding server log line.
+  contact:
+    name: TaskFlow Pro
+servers:
+  - url: http://localhost:5000/api/v1
+    description: Local development
+
+tags:
+  - name: Auth
+  - name: Users
+  - name: Tasks
+  - name: Teams
+  - name: Notifications
+  - name: Health
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+
+  schemas:
+    Error:
+      type: object
+      required: [success, error, requestId]
+      properties:
+        success: { type: boolean, enum: [false] }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: VALIDATION_ERROR }
+            message: { type: string }
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field: { type: string }
+                  code: { type: string }
+                  message: { type: string }
+        requestId: { type: string, format: uuid }
+
+    Meta:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+        hasNext: { type: boolean }
+        hasPrev: { type: boolean }
+
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [admin, task_manager, viewer] }
+        avatar: { type: string, nullable: true }
+        isActive: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    AuthResult:
+      type: object
+      properties:
+        token: { type: string }
+        user: { $ref: '#/components/schemas/User' }
+
+    Task:
+      type: object
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        description: { type: string, nullable: true }
+        priority: { type: string, enum: [high, medium, low] }
+        status: { type: string, enum: [todo, inprogress, done] }
+        dueDate: { type: string, format: date, nullable: true }
+        createdBy: { type: integer }
+        assignedTo: { type: integer, nullable: true }
+        teamId: { type: integer, nullable: true }
+        tags:
+          type: array
+          items: { type: string }
+        creatorName: { type: string, nullable: true }
+        assigneeName: { type: string, nullable: true }
+        teamName: { type: string, nullable: true }
+        counts:
+          type: object
+          properties:
+            attachments: { type: integer }
+            comments: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    Team:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        createdBy: { type: integer }
+        creatorName: { type: string }
+        memberCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+
+    Notification:
+      type: object
+      properties:
+        id: { type: integer }
+        taskId: { type: integer, nullable: true }
+        taskTitle: { type: string, nullable: true }
+        message: { type: string }
+        type: { type: string, enum: [deadline, assigned, updated, completed, comment] }
+        isRead: { type: boolean }
+        createdAt: { type: string, format: date-time }
+
+    ActivityEntry:
+      type: object
+      properties:
+        id: { type: integer }
+        action: { type: string }
+        description: { type: string, nullable: true }
+        taskId: { type: integer, nullable: true }
+        taskTitle: { type: string, nullable: true }
+        userId: { type: integer }
+        userName: { type: string }
+        createdAt: { type: string, format: date-time }
+
+  responses:
+    Unauthorized:
+      description: Missing, invalid, expired or deactivated token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Authenticated but not permitted
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: No such resource, or not visible to the caller
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Validation:
+      description: Field-level validation failure
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new viewer account
+      description: The request body's `role` is ignored; self-service registration always produces a `viewer`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8, maxLength: 128 }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AuthResult'
+        '409': { description: Email already registered }
+        '422': { $ref: '#/components/responses/Validation' }
+        '429': { description: Rate limited }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Exchange credentials for a token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResult' }
+        '401': { description: Invalid credentials }
+        '403': { description: Account deactivated }
+        '429': { description: Rate limited }
+
+  /auth/profile:
+    get:
+      tags: [Auth]
+      summary: Current user's profile
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/change-password:
+    put:
+      tags: [Auth]
+      summary: Change the current user's password
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 8, maxLength: 128 }
+                confirmPassword: { type: string }
+      responses:
+        '200': { description: Password changed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /users:
+    get:
+      tags: [Users]
+      summary: List users (admin only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - { name: role, in: query, schema: { type: string, enum: [admin, task_manager, viewer] } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: isActive, in: query, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Paginated users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Users]
+      summary: Create a user with an explicit role (admin only)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                role: { type: string, enum: [admin, task_manager, viewer], default: viewer }
+      responses:
+        '201': { description: Created }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Email already registered }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /users/assignable:
+    get:
+      tags: [Users]
+      summary: Active users who can be assigned to a task
+      description: Available to task managers as well as administrators.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Assignable users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /users/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Users]
+      summary: Get one user (admin only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: User
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Users]
+      summary: Partial update (admin only)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                email: { type: string, format: email }
+                role: { type: string, enum: [admin, task_manager, viewer] }
+                is_active: { type: boolean }
+                avatar: { type: string, nullable: true }
+      responses:
+        '200': { description: Updated }
+        '400': { description: Self-demotion of the last administrator is blocked }
+        '409': { description: Email clash, or last active administrator }
+        '422': { $ref: '#/components/responses/Validation' }
+    delete:
+      tags: [Users]
+      summary: Deactivate a user (admin only)
+      description: Deactivation, not deletion — a hard delete would cascade to every task the user created.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Deactivated }
+        '400': { description: Cannot deactivate yourself }
+        '409': { description: Last active administrator }
+
+  /tasks:
+    get:
+      tags: [Tasks]
+      summary: List tasks visible to the caller
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - { name: status, in: query, schema: { type: string, enum: [todo, inprogress, done] } }
+        - { name: priority, in: query, schema: { type: string, enum: [high, medium, low] } }
+        - { name: assigned_to, in: query, schema: { type: integer } }
+        - { name: team_id, in: query, schema: { type: integer } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [createdAt, dueDate, priority, status, title] } }
+        - { name: order, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: overdue, in: query, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Paginated tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Task' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Tasks]
+      summary: Create a task
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: string, maxLength: 5000, nullable: true }
+                priority: { type: string, enum: [high, medium, low], default: medium }
+                status: { type: string, enum: [todo, inprogress, done], default: todo }
+                due_date: { type: string, format: date, nullable: true }
+                assigned_to: { type: integer, nullable: true }
+                team_id: { type: integer, nullable: true }
+                tags: { type: string, maxLength: 255, nullable: true }
+      responses:
+        '201': { description: Created }
+        '400': { description: Invalid assignee or team }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /tasks/stats:
+    get:
+      tags: [Tasks]
+      summary: Aggregates for the dashboard, scoped to visibility
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      total: { type: integer }
+                      todo: { type: integer }
+                      inprogress: { type: integer }
+                      done: { type: integer }
+                      overdue: { type: integer }
+                      dueToday: { type: integer }
+                      unassigned: { type: integer }
+
+  /tasks/logs:
+    get:
+      tags: [Tasks]
+      summary: Activity feed
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - { name: taskId, in: query, schema: { type: integer } }
+        - { name: userId, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Activity entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ActivityEntry' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+
+  /tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Tasks]
+      summary: Task detail with comments, attachments and activity
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Task }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Tasks]
+      summary: Partial update
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Updated }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Validation' }
+    delete:
+      tags: [Tasks]
+      summary: Delete (admin any; task_manager own creations; viewer never)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Deleted }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /tasks/{id}/status:
+    patch:
+      tags: [Tasks]
+      summary: Change status (Kanban drag and drop)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [todo, inprogress, done] }
+      responses:
+        '200': { description: Status applied }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /tasks/{id}/comments:
+    post:
+      tags: [Tasks]
+      summary: Add a comment
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [comment_text]
+              properties:
+                comment_text: { type: string, minLength: 1, maxLength: 5000 }
+      responses:
+        '201': { description: Created }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /tasks/{id}/attachments:
+    post:
+      tags: [Tasks]
+      summary: Upload an attachment
+      description: Extension allow-list AND magic-byte validation. Stored under a random server-chosen name.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '201': { description: Uploaded }
+        '413': { description: File too large }
+        '415': { description: Unsupported type or content mismatch }
+
+  /tasks/{id}/attachments/{attachmentId}:
+    delete:
+      tags: [Tasks]
+      summary: Remove an attachment
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - { name: attachmentId, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Deleted }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /teams:
+    get:
+      tags: [Teams]
+      summary: List teams
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - { name: search, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Paginated teams
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Team' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+    post:
+      tags: [Teams]
+      summary: Create a team
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                description: { type: string, maxLength: 5000, nullable: true }
+                memberIds:
+                  type: array
+                  items: { type: integer }
+      responses:
+        '201': { description: Created }
+        '409': { description: Team name already taken }
+
+  /teams/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Teams]
+      summary: Team detail
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Team }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Teams]
+      summary: Update a team
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Updated }
+        '409': { description: Team name already taken }
+    delete:
+      tags: [Teams]
+      summary: Delete a team (admin only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Deleted }
+
+  /teams/{id}/members:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Teams]
+      summary: List members
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Members }
+    post:
+      tags: [Teams]
+      summary: Add a member
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id: { type: integer }
+      responses:
+        '200': { description: Added }
+        '409': { description: Already a member }
+
+  /teams/{id}/members/{userId}:
+    delete:
+      tags: [Teams]
+      summary: Remove a member
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - { name: userId, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Removed }
+        '400': { description: The team creator cannot be removed }
+
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: The caller's notifications
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Notifications
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Notification' }
+
+  /notifications/unread-count:
+    get:
+      tags: [Notifications]
+      summary: Unread counter for badge polling
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      unread: { type: integer }
+
+  /notifications/read-all:
+    patch:
+      tags: [Notifications]
+      summary: Mark every notification as read
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Marked }
+
+  /notifications/{id}/read:
+    patch:
+      tags: [Notifications]
+      summary: Mark one notification as read
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { description: Marked }
+
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: Process is running
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  time: { type: string, format: date-time }
+
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe (checks the database)
+      security: []
+      responses:
+        '200': { description: Database reachable and schema present }
+        '503': { description: Database unreachable or tables missing }
