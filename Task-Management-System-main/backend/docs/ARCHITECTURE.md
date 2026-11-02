@@ -1,4 +1,4 @@
-﻿# TaskFlow Pro â€” Backend Architecture (Phases 1â€“3)
+﻿# TaskFlow Pro â€” Backend Architecture (Phases 1â€“4)
 
 ## 1. Shape
 
@@ -22,6 +22,7 @@ backend/
 â”‚   â”œâ”€â”€ users/                    user administration + assignable list
 â”‚   â”œâ”€â”€ departments/              departments, hierarchy, member assignment
 â”‚   â”œâ”€â”€ tasks/                    tasks, comments, attachments, activity, stats
+â”‚   â”œâ”€â”€ projects/                projects, membership, dashboard stats
 â”‚   â”œâ”€â”€ teams/                    teams and membership
 â”‚   â”œâ”€â”€ notifications/            in-app notifications
 â”‚   â””â”€â”€ health/                   liveness + readiness

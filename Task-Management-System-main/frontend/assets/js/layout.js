@@ -11,9 +11,14 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
   // legacy sessions fall back to role names inside hasPermission().
   const canManageUsers = hasPermission('user:read:any');
   const canSeeDepartments = hasPermission('department:read');
+  const canSeeProjects = hasPermission('project:read:own');
 
   const collaborationLinks = `
     <div class="nav-section-title">Collaboration</div>
+    ${canSeeProjects ? `
+    <div class="nav-item ${activePage === 'projects' ? 'active' : ''}" onclick="navigate('projects')">
+      <span class="nav-icon">${icon('briefcase', 17)}</span><span class="nav-label">Projects</span>
+    </div>` : ''}
     <div class="nav-item ${activePage === 'teams' ? 'active' : ''}" onclick="navigate('teams')">
       <span class="nav-icon">${icon('building-2', 17)}</span><span class="nav-label">Teams</span>
     </div>`;
@@ -128,6 +133,7 @@ function navigate(page) {
     tasks:      '/pages/tasks.html',
     kanban:     '/pages/kanban.html',
     activity:   '/pages/activity.html',
+    projects:   '/pages/projects.html',
     users:      '/pages/users.html',
     departments:'/pages/departments.html',
     teams:      '/pages/teams.html',

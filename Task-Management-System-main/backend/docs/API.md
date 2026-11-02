@@ -310,8 +310,13 @@ Kept because the current frontend calls them (`layout.js`).
 ### `GET /tasks` — authenticated
 
 Query: `page`, `limit`, `status` (`todo|inprogress|done`), `priority`
-(`high|medium|low`), `assigned_to`, `team_id`, `search`, `sort`
+(`high|medium|low`), `assigned_to`, `team_id`, `project_id`, `search`, `sort`
 (`createdAt|dueDate|priority|status|title`), `order` (`asc|desc`), `overdue`.
+
+New in Phase 4: create/update accept `project_id` (must reference an existing,
+non-archived project → `400 INVALID_PROJECT` / `PROJECT_ARCHIVED`) and task
+responses carry `projectId` / `projectName`. This is how project detail pages
+list their tasks and how the documented progress calculation resolves.
 
 Visibility is enforced in SQL: `admin` and `task_manager` see everything, `viewer`
 sees only rows where they are the creator or the assignee.
@@ -435,7 +440,9 @@ a new leader is assigned). Access follows `team:*` grants.
 ## Departments
 
 New in Phase 3. Departments form a hierarchy (`parent_id` with cycle
-prevention), can appoint a manager, and members join via `department_members`.
+prevention) and can appoint a manager; membership is the user's
+`users.department_id` assignment (there is intentionally no
+`department_members` join table).
 
 | Method | Path | Access | Notes |
 |---|---|---|---|
@@ -448,6 +455,47 @@ prevention), can appoint a manager, and members join via `department_members`.
 | POST | `/departments/:id/members` | `department:update` | `{ user_id }`; inactive/duplicate → `400` / `409` |
 | DELETE | `/departments/:id/members/:userId` | `department:update` | |
 | GET | `/departments/:id/teams` | `department:read` | teams whose `department_id` points here |
+
+---
+
+## Projects
+
+New in Phase 4. Single-organization project workspace. Task progress feeds the
+project dashboard with one documented calculation:
+
+```
+progress = completed_tasks / total_tasks * 100   (rounded)
+```
+
+where `total_tasks` counts the project's **non-archived** tasks whose status is
+not `cancelled`, and `completed_tasks` counts those whose status is `done` or
+`completed` (both spellings occur in legacy data). A project without tasks
+reports `0`.
+
+Access model: `project:read:any` (system admin, org manager, project manager)
+sees everything; lower roles are scoped to projects where they are the manager
+or a member via `project:read:own`. Non-member reads return `404` (enumeration
+defence). Updates require `project:update:any`, or `project:update:own` while
+being the project's manager. Appointment guards: a caller may never appoint a
+project manager more privileged than themselves (`403 ROLE_ESCALATION`, admins
+excepted; only `system_admin` may appoint a `system_admin`).
+
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| GET | `/projects` | `project:read:own` | `page`, `limit`, `search`, `status`, `priority`, `departmentId`, `managerId`, `memberId`, `archived=true`, `sort`, `direction`; rows include manager/department names, member count, open/completed/total task counts and derived `progress` |
+| GET | `/projects/stats` | `project:read:own` | dashboard aggregate: `totalProjects`, `activeProjects`, `completedProjects`, `delayedProjects`, `archivedProjects`, `memberAssignments`, `overallProgress`, `taskCounts`, plus `upcomingDeadlines` (next 45 days, 5 rows) |
+| POST | `/projects` | `project:create` | `{ name, code?, description?, department_id?, manager_id, status?, priority?, start_date?, end_date?, memberIds? }`; manager must be an active user; `400 INVALID_USER`; case-insensitive duplicate name/code → `409 PROJECT_NAME_TAKEN` / `PROJECT_CODE_TAKEN`; `end_date < start_date` → validation / `400 BAD_DATE_RANGE`; the manager is auto-added as the first member and `memberIds` pre-seed extra members inside one transaction |
+| GET | `/projects/:id` | `project:read:own` | member-or-manager scope applies (see above) |
+| PATCH | `/projects/:id` | `project:update:*` | partial update incl. `manager_id`, `status`, dates; the new manager receives a `manager` membership row; status change writes an `audit_logs` entry |
+| DELETE | `/projects/:id` | `project:update:*` | **archive** (sets `archived_at`, `status = archived`, `completed` projects keep their status); idempotent |
+| POST | `/projects/:id/restore` | `project:archive` | clears the archive marker; an `archived` status returns to `planning` |
+| GET | `/projects/:id/members` | `project:read:own` | rows include `projectRole`, `addedByName`, `joinedAt` |
+| POST | `/projects/:id/members` | `project:manage_members` | `{ user_id, project_role: manager\|lead\|member\|viewer }`; inactive/ghost → `400 INVALID_USER`; duplicate → `409 ALREADY_MEMBER`; a second `manager` role → `400` (use manager reassignment) |
+| DELETE | `/projects/:id/members/:userId` | `project:manage_members` | the current manager cannot be removed → `400 CANNOT_REMOVE_MANAGER` |
+
+Related: the **Tasks** module accepts `project_id` on create/update and on the
+list filter (`GET /tasks?project_id=…`), so project detail pages read project
+tasks straight from the tasks endpoint.
 
 ---
 

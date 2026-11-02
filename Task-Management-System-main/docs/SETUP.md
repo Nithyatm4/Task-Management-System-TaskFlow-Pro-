@@ -118,7 +118,6 @@ Expected output:
 ```
 
 ### Accounts, sessions and password resets (Phase 3)
-
 * Registration (`/pages/register.html`) always creates a `viewer` account.
 * Every sign-in creates a row in `user_sessions`; `GET /api/v1/auth/sessions`
   lists the caller's devices and each can be revoked, on the Profile page.
@@ -130,6 +129,18 @@ Expected output:
   that user must set a new password at next sign-in (`must_change_password`).
 * Password changes, role changes and deactivation revoke the user's sessions
   immediately.
+
+### Projects (Phase 4)
+
+* Projects live at `/pages/projects.html` (dashboard stats, filters,
+  create/edit modal, archive/restore) and `/pages/project-detail.html`
+  (details, members with project roles, project tasks).
+* Every project must have an active manager; managers are auto-added as the
+  first member and cannot be removed until the manager changes.
+* Access: managers/org/system admin see all projects; employees, team leaders
+  and viewers only see projects where they are a member (`project:read:own`).
+* Project progress is derived from tasks: completed ÷ non-cancelled,
+  non-archived tasks, rounded (see `backend/docs/API.md`).
 
 Open <http://localhost:5000> and sign in with the seeded account.
 

@@ -22,6 +22,12 @@ It began as a student DBMS project and was rebuilt in phases:
    JWTs, one-time password resets, hash-chained audit trail, departments module
    and the first `/api/v1` frontend pages (login, register, users,
    departments, teams, profile).
+5. **Phase 4** — project & workspace management: `/api/v1/projects` with
+   CRUD + archive/restore, manager/membership management with escalation
+   guards, a member-scoped visibility model, derived task progress and a
+   projects dashboard (`/projects/stats`); frontend `projects.html` and
+   `project-detail.html` with create/edit modals, member management and
+   `project_id` support in the tasks module.
 
 The original MySQL target has been replaced by **SQLite** so the system runs with
 no database server, no credentials and no setup beyond `npm install`. The reasoning
@@ -45,7 +51,9 @@ and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
   the full lifecycle (`backlog`, `in_review`, `blocked`, `completed`,
   `cancelled`) accepted by the schema for Phase 5
 * Projects, project membership and project roles, with database-enforced
-  manager membership
+  manager membership — now behind `/api/v1/projects` with member-scoped
+  visibility, escalation guards, archive/restore and task-derived progress
+  (Phase 4)
 * Subtasks (self-referencing tasks) and finish-to-start dependencies with
   circular-dependency prevention and completion blocking
 * Departments (hierarchical, with managers and member assignment) and teams
@@ -114,7 +122,7 @@ Task-Management-System-main/
 │   ├── server.js            bootstrap, fail-fast, graceful shutdown
 │   ├── app.js               Express assembly
 │   ├── config/              env validation, SQLite handle, logger
-│   ├── modules/             auth, users, tasks, teams, notifications, health
+│   ├── modules/             auth, users, departments, projects, tasks, teams, notifications, health
 │   ├── middleware/          auth, authorization, validation, errors, uploads
 │   ├── services/            audit, notifications, email, storage
 │   ├── jobs/                deadline reminders

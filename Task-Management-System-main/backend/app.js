@@ -32,6 +32,7 @@ const userRoutes = require('./modules/users/users.routes');
 const taskRoutes = require('./modules/tasks/tasks.routes');
 const teamRoutes = require('./modules/teams/teams.routes');
 const departmentRoutes = require('./modules/departments/departments.routes');
+const projectRoutes = require('./modules/projects/projects.routes');
 const notificationRoutes = require('./modules/notifications/notifications.routes');
 const healthRoutes = require('./modules/health/health.routes');
 
@@ -43,6 +44,7 @@ function buildApiRouter() {
   router.use('/tasks', taskRoutes);
   router.use('/teams', teamRoutes);
   router.use('/departments', departmentRoutes);
+  router.use('/projects', projectRoutes);
   router.use('/notifications', notificationRoutes.router);
   router.use('/health', healthRoutes);
 

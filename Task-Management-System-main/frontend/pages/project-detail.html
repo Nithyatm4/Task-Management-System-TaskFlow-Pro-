@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Details – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<!-- Add member -->
+<div class="modal-overlay" id="memberModal">
+  <div class="modal" style="max-width:480px">
+    <div class="modal-header"><h3>Add Project Member</h3><button class="modal-close" onclick="closeModal('memberModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="alert alert-error" style="display:none" id="memberFormError"></div>
+      <div class="form-group"><label>User *</label><select id="mUser"></select></div>
+      <div class="form-group"><label>Project Role</label>
+        <select id="mRole">
+          <option value="member">Member</option>
+          <option value="lead">Lead</option>
+          <option value="viewer">Viewer</option>
+        </select>
+      </div>
+      <p style="font-size:12px;color:#999;margin:0">Members must be active organization users.
+        To change the project manager, use Edit Project.</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal('memberModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="addMember()">Add</button>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+enforceMustChangePassword();
+renderLayout('Project', 'Project details, members and tasks', 'projects');
+
+const projectId = Number(new URLSearchParams(window.location.search).get('id'));
+const me = getUser();
+const canManageMembers = hasPermission('project:manage_members');
+const canAssignTasks = hasPermission('task:create');
+
+let project = null;
+let members = [];
+
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function memberError(msg) {
+  const el = document.getElementById('memberFormError');
+  el.textContent = msg; el.style.display = msg ? 'block' : 'none';
+}
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+const STATUS_LABELS = {
+  planning: ['Planning', 'badge-todo'],
+  active: ['Active', 'badge-inprogress'],
+  on_hold: ['On Hold', 'badge-medium'],
+  completed: ['Completed', 'badge-done'],
+  cancelled: ['Cancelled', 'badge-low'],
+  archived: ['Archived', 'badge-low'],
+};
+
+function statusBadge(status) {
+  const [label, cls] = STATUS_LABELS[status] || [status, 'badge-low'];
+  return `<span class="badge ${cls}">${label}</span>`;
+}
+
+const TASK_STATUS_LABELS = {
+  todo: ['To Do', 'badge-todo'],
+  inprogress: ['In Progress', 'badge-inprogress'],
+  done: ['Done', 'badge-done'],
+  completed: ['Done', 'badge-done'],
+};
+
+function canUpEdit() {
+  if (!project || !me) return false;
+  if (hasPermission('project:update:any')) return true;
+  return project.managerId === Number(me.id) && hasPermission('project:update:own');
+}
+
+async function init() {
+  if (!projectId) {
+    document.getElementById('page-content').innerHTML = '<div class="empty-state"><p>No project selected.</p></div>';
+    return;
+  }
+  document.getElementById('page-content').innerHTML = '<div class="loading">Loading project…</div>';
+  try {
+    project = await apiV1.get(`/projects/${projectId}`);
+  } catch (e) {
+    document.getElementById('page-content').innerHTML =
+      `<div class="empty-state"><p>${esc(e.message)}</p><p><a href="/pages/projects.html">← Back to projects</a></p></div>`;
+    return;
+  }
+  render();
+  await Promise.all([loadMembers(), loadTasks()]);
+}
+
+function render() {
+  document.title = `${project.name} – TaskFlow Pro`;
+  const progress = project.progress || 0;
+  const done = project.completedTaskCount || 0;
+  const total = project.totalTaskCount || 0;
+
+  document.getElementById('page-content').innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h4 style="font-size:18px">${esc(project.name)}${project.code ? ` <span class="text-muted" style="font-size:13px">· ${esc(project.code)}</span>` : ''}</h4>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+            ${statusBadge(project.status)}
+            <span class="badge badge-${esc(project.priority)}">${esc(project.priority)}</span>
+            ${project.archived ? '<span class="badge badge-low">Archived</span>' : ''}
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <button class="btn btn-sm btn-secondary" onclick="window.location.href='/pages/projects.html'">← All Projects</button>
+          ${canUpEdit() ? `<button class="btn btn-sm btn-primary" onclick="window.location.href='/pages/projects.html'">Edit on Projects page</button>` : ''}
+        </div>
+      </div>
+      <div class="card-body">
+        ${project.description ? `<p style="margin:0 0 12px">${esc(project.description)}</p>` : '<p class="text-muted" style="margin:0 0 12px">No description</p>'}
+        <div class="detail-grid">
+          <div><p class="text-muted" style="font-size:12px;margin:0">MANAGER</p><p style="margin:0"><strong>${esc(project.managerName || '—')}</strong></p></div>
+          <div><p class="text-muted" style="font-size:12px;margin:0">DEPARTMENT</p><p style="margin:0">${esc(project.departmentName || '—')}</p></div>
+          <div><p class="text-muted" style="font-size:12px;margin:0">START DATE</p><p style="margin:0">${esc(project.startDate || '—')}</p></div>
+          <div><p class="text-muted" style="font-size:12px;margin:0">END DATE</p><p style="margin:0">${esc(project.endDate || '—')}</p></div>
+          <div><p class="text-muted" style="font-size:12px;margin:0">DEADLINE</p>
+            <p style="margin:0;color:${['planning','active','on_hold'].includes(project.status) && project.endDate && new Date(project.endDate) < new Date() ? '#dc2626' : 'inherit'}">
+              ${project.endDate ? esc(project.endDate) : '—'}${['planning','active','on_hold'].includes(project.status) && project.endDate && new Date(project.endDate) < new Date() ? ' (overdue)' : ''}</p></div>
+          <div><p class="text-muted" style="font-size:12px;margin:0">CREATED</p>
+            <p style="margin:0">${project.createdAt ? esc(String(project.createdAt).slice(0, 10)) : '—'} by ${esc(project.creatorName || '—')}</p></div>
+        </div>
+        <div class="divider"></div>
+        <div style="display:flex;align-items:center;gap:12px">
+          <strong style="font-size:13px">Project progress</strong>
+          <div style="flex:1;height:10px;background:#e5e7eb;border-radius:99px;overflow:hidden;max-width:420px">
+            <div style="height:100%;width:${progress}%;background:${progress >= 100 ? '#16a34a' : progress > 50 ? '#2563eb' : '#f59e0b'};border-radius:99px"></div>
+          </div>
+          <span style="font-size:13px;font-weight:600">${progress}%</span>
+        </div>
+        <p class="text-muted" style="font-size:12px;margin:8px 0 0">
+          Progress = completed tasks ÷ tasks in the project (archived tasks and cancelled
+          work are excluded). Currently ${done} of ${total} task${total === 1 ? '' : 's'} completed.
+        </p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h4>${icon('users', 15)} Project Members</h4>
+        ${canManageMembers ? `<button class="btn btn-primary btn-sm" onclick="openMemberModal()">+ Add Member</button>` : ''}
+      </div>
+      <div class="card-body" id="membersBody"><div class="loading">Loading members…</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h4>${icon('check-square', 15)} Project Tasks</h4></div>
+      <div class="card-body" id="tasksBody"><div class="loading">Loading tasks…</div></div>
+      ${canAssignTasks ? `<div class="card-footer" style="padding:12px 20px;border-top:1px solid #eee">
+        <a href="/pages/create-task.html" class="btn btn-sm btn-secondary">Create Task</a>
+      </div>` : ''}
+    </div>`;
+}
+
+const ROLE_BADGE = { manager: 'badge-done', lead: 'badge-inprogress', member: 'badge-todo', viewer: 'badge-low' };
+
+async function loadMembers() {
+  const body = document.getElementById('membersBody');
+  if (!body) return;
+  try {
+    members = await apiV1.get(`/projects/${projectId}/members`);
+    if (!members.length) {
+      body.innerHTML = '<div class="empty-state"><p>No members yet.</p></div>';
+      return;
+    }
+    body.innerHTML = `
+      <div class="table-wrapper"><table>
+        <thead><tr><th>Member</th><th>Organization role</th><th>Project role</th><th>Added</th><th></th></tr></thead>
+        <tbody>
+          ${members.map((m) => `
+            <tr>
+              <td><div class="user-cell"><span class="avatar-sm" style="background:#2563eb">${esc((m.name || '?').charAt(0).toUpperCase())}</span>
+                <div><div class="user-cell-name">${esc(m.name)}</div><div class="user-cell-email">${esc(m.email)}</div></div></div></td>
+              <td>${roleLabel(m.role)}</td>
+              <td><span class="badge ${ROLE_BADGE[m.projectRole] || 'badge-todo'}">${esc(m.projectRole)}</span></td>
+              <td class="text-muted" style="font-size:12px">
+                ${m.joinedAt ? esc(String(m.joinedAt).slice(0, 10)) : '—'}${m.addedByName ? ` by ${esc(m.addedByName)}` : ''}
+              </td>
+              <td style="text-align:right">
+                ${canManageMembers && m.projectRole !== 'manager'
+                  ? `<button class="btn btn-sm btn-danger" onclick="removeMember(${m.userId})">Remove</button>` : ''}
+              </td>
+            </tr>`).join('')}
+        </tbody>
+      </table></div>`;
+  } catch (e) {
+    body.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+async function loadTasks() {
+  const body = document.getElementById('tasksBody');
+  if (!body) return;
+  try {
+    const tasks = await apiV1.get(`/tasks?project_id=${projectId}&limit=100`);
+    if (!tasks.length) {
+      body.innerHTML = '<div class="empty-state"><p>No tasks in this project yet.</p></div>';
+      return;
+    }
+    body.innerHTML = `
+      <div class="table-wrapper"><table>
+        <thead><tr><th>Task</th><th>Status</th><th>Priority</th><th>Assignee</th><th>Due</th></tr></thead>
+        <tbody>
+          ${tasks.map((t) => {
+            const [label, cls] = TASK_STATUS_LABELS[t.status] || [t.status, 'badge-todo'];
+            return `
+            <tr>
+              <td><strong>${esc(t.title)}</strong></td>
+              <td><span class="badge ${cls}">${label}</span></td>
+              <td><span class="badge badge-${esc(t.priority)}">${esc(t.priority)}</span></td>
+              <td>${esc(t.assigneeName || '—')}</td>
+              <td class="text-muted" style="font-size:12px">${t.dueDate ? esc(t.dueDate) : '—'}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table></div>`;
+  } catch (e) {
+    body.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+async function openMemberModal() {
+  memberError('');
+  let options = '<option value="">— Select a user —</option>';
+  try {
+    const users = await apiV1.get('/users/assignable');
+    options += users
+      .filter((u) => !members.some((m) => Number(m.userId) === Number(u.id)))
+      .map((u) => `<option value="${u.id}">${esc(u.name)} (${roleLabel(u.role)})</option>`).join('');
+  } catch (e) { memberError(e.message); }
+  document.getElementById('mUser').innerHTML = options;
+  document.getElementById('mRole').value = 'member';
+  openModal('memberModal');
+}
+
+async function addMember() {
+  memberError('');
+  const userId = document.getElementById('mUser').value;
+  if (!userId) { memberError('Select a user first.'); return; }
+  try {
+    await apiV1.post(`/projects/${projectId}/members`, {
+      user_id: userId,
+      project_role: document.getElementById('mRole').value,
+    });
+    closeModal('memberModal');
+    await loadMembers();
+  } catch (e) { memberError(e.message); }
+}
+
+async function removeMember(userId) {
+  if (!confirm('Remove this member from the project?')) return;
+  try {
+    await apiV1.delete(`/projects/${projectId}/members/${userId}`);
+    await loadMembers();
+  } catch (e) { alert(e.message); }
+}
+
+init();
+</script>
+</body>
+</html>

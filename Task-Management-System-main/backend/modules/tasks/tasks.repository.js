@@ -6,18 +6,20 @@ const db = require('../../config/database');
 
 const BASE_SELECT = `
   SELECT t.id, t.title, t.description, t.priority, t.status, t.due_date,
-         t.created_by, t.assigned_to, t.team_id, t.tags,
+         t.created_by, t.assigned_to, t.team_id, t.project_id, t.tags,
          t.created_at, t.updated_at,
          u1.name AS creator_name,
          u2.name AS assignee_name,
          u2.avatar AS assignee_avatar,
          tm.name AS team_name,
+         p.name AS project_name,
          (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
          (SELECT COUNT(*) FROM comments c WHERE c.task_id = t.id) AS comment_count
     FROM tasks t
     LEFT JOIN users u1 ON t.created_by = u1.id
     LEFT JOIN users u2 ON t.assigned_to = u2.id
-    LEFT JOIN teams tm ON t.team_id = tm.id`;
+    LEFT JOIN teams tm ON t.team_id = tm.id
+    LEFT JOIN projects p ON t.project_id = p.id`;
 
 const SORT_COLUMNS = {
   createdAt: 't.created_at',
@@ -44,6 +46,7 @@ async function list(options) {
     priority,
     assignedTo,
     teamId,
+    projectId,
     search,
     overdue,
     limit = 20,
@@ -74,6 +77,10 @@ async function list(options) {
   if (teamId) {
     conditions.push('t.team_id = ?');
     params.push(teamId);
+  }
+  if (projectId) {
+    conditions.push('t.project_id = ?');
+    params.push(projectId);
   }
   if (search) {
     conditions.push("(t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')");
@@ -145,8 +152,8 @@ async function teamExists(teamId) {
 async function create(fields) {
   const { insertId } = await db.execute(
     `INSERT INTO tasks
-       (title, description, priority, status, due_date, created_by, assigned_to, team_id, tags)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (title, description, priority, status, due_date, created_by, assigned_to, team_id, project_id, tags)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       fields.title,
       fields.description ?? null,
@@ -156,6 +163,7 @@ async function create(fields) {
       fields.created_by,
       fields.assigned_to ?? null,
       fields.team_id ?? null,
+      fields.project_id ?? null,
       fields.tags ?? null,
     ]
   );
@@ -170,6 +178,7 @@ const COLUMN_BY_FIELD = {
   due_date: 'due_date',
   assigned_to: 'assigned_to',
   team_id: 'team_id',
+  project_id: 'project_id',
   tags: 'tags',
 };
 

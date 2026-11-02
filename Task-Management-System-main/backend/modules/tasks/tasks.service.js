@@ -8,6 +8,7 @@
  */
 
 const ApiError = require('../../utils/ApiError');
+const db = require('../../config/database');
 const logger = require('../../config/logger');
 const audit = require('../../services/audit.service');
 const notifications = require('../../services/notification.service');
@@ -28,6 +29,7 @@ function toTask(row) {
     createdBy: Number(row.created_by),
     assignedTo: row.assigned_to === null ? null : Number(row.assigned_to),
     teamId: row.team_id === null ? null : Number(row.team_id),
+    projectId: row.project_id === null ? null : Number(row.project_id),
     tags: row.tags ? row.tags.split(',').map((tag) => tag.trim()).filter(Boolean) : [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -35,6 +37,7 @@ function toTask(row) {
     assigneeName: row.assignee_name ?? null,
     assigneeAvatar: row.assignee_avatar ?? null,
     teamName: row.team_name ?? null,
+    projectName: row.project_name ?? null,
     counts: {
       attachments: Number(row.attachment_count || 0),
       comments: Number(row.comment_count || 0),
@@ -54,12 +57,14 @@ function toLegacyTask(row) {
     created_by: Number(row.created_by),
     assigned_to: row.assigned_to === null ? null : Number(row.assigned_to),
     team_id: row.team_id === null ? null : Number(row.team_id),
+    project_id: row.project_id === null ? null : Number(row.project_id),
     tags: row.tags ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
     creator_name: row.creator_name ?? null,
     assignee_name: row.assignee_name ?? null,
     team_name: row.team_name ?? null,
+    project_name: row.project_name ?? null,
     attachment_count: Number(row.attachment_count || 0),
     comment_count: Number(row.comment_count || 0),
   };
@@ -76,6 +81,7 @@ async function listTasks(user, query) {
     priority: query.priority,
     assignedTo: query.assigned_to,
     teamId: query.team_id,
+    projectId: query.project_id,
     search: query.search,
     overdue: query.overdue === true,
     limit: query.limit,
@@ -114,6 +120,7 @@ async function getTaskDetail(taskId) {
 async function createTask(input, actor) {
   await assertAssigneeExists(input.assigned_to);
   await assertTeamExists(input.team_id);
+  await assertProjectExists(input.project_id);
 
   const taskId = await repository.create({ ...input, created_by: actor.id });
 
@@ -144,6 +151,7 @@ async function updateTask(taskId, changes, actor) {
 
   if (changes.assigned_to !== undefined) await assertAssigneeExists(changes.assigned_to);
   if (changes.team_id !== undefined) await assertTeamExists(changes.team_id);
+  if (changes.project_id !== undefined) await assertProjectExists(changes.project_id);
 
   const statusChanged = changes.status !== undefined && changes.status !== before.status;
   const assigneeChanged =
@@ -313,6 +321,18 @@ async function assertTeamExists(teamId) {
 
   if (!(await repository.teamExists(teamId))) {
     throw ApiError.badRequest('The selected team does not exist', undefined, 'INVALID_TEAM');
+  }
+}
+
+async function assertProjectExists(projectId) {
+  if (projectId === undefined || projectId === null) return;
+
+  const row = await db.queryOne('SELECT id, archived_at FROM projects WHERE id = ? LIMIT 1', [projectId]);
+  if (!row) {
+    throw ApiError.badRequest('The selected project does not exist', undefined, 'INVALID_PROJECT');
+  }
+  if (row.archived_at) {
+    throw ApiError.badRequest('That project is archived', undefined, 'PROJECT_ARCHIVED');
   }
 }
 

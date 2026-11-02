@@ -33,6 +33,7 @@ const createBody = z.object({
   due_date: nullableDate.optional(),
   assigned_to: nullableId.optional(),
   team_id: nullableId.optional(),
+  project_id: nullableId.optional(),
   tags: tags.optional(),
 });
 
@@ -45,6 +46,7 @@ const updateBody = z
     due_date: nullableDate.optional(),
     assigned_to: nullableId.optional(),
     team_id: nullableId.optional(),
+    project_id: nullableId.optional(),
     tags: tags.optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
@@ -71,6 +73,7 @@ const listQuery = z.object({
   priority: z.enum(PRIORITY).optional(),
   assigned_to: z.coerce.number().int().positive().optional(),
   team_id: z.coerce.number().int().positive().optional(),
+  project_id: z.coerce.number().int().positive().optional(),
   search: z.string().trim().max(100).optional(),
   sort: z.enum(['createdAt', 'dueDate', 'priority', 'status', 'title']).optional(),
   order: z.enum(['asc', 'desc']).optional(),
