@@ -142,6 +142,24 @@ Expected output:
 * Project progress is derived from tasks: completed ÷ non-cancelled,
   non-archived tasks, rounded (see `backend/docs/API.md`).
 
+### Task management (Phase 5)
+
+* `/pages/kanban.html` is the seven-column board (Backlog, To Do, In Progress,
+  In Review, Blocked, Completed, Cancelled). Drag-and-drop calls
+  `PATCH /api/v1/tasks/:id/status`; illegal moves are rejected by the server and
+  snap back with the allowed transitions.
+* `/pages/tasks.html` adds status/priority filters, derived progress and a
+  start-date/estimate-aware create/edit modal.
+* `/pages/task-detail.html` shows the lifecycle controls, subtask list with
+  progress, dependencies with waive/remove actions, comments, attachments and
+  activity. Completing a task with unfinished mandatory dependencies prompts an
+  override reason (only users with `task:approve` can confirm).
+* `/pages/task-templates.html` manages reusable task trees; "Use" opens the
+  create page preselected so the parent task and subtasks are created atomically
+  (`POST /api/v1/tasks/from-template`).
+* Recurring tasks (`FREQ=DAILY|WEEKLY|MONTHLY[;INTERVAL=n]`) spawn their next
+  occurrence automatically on completion. No external scheduler is needed.
+
 Open <http://localhost:5000> and sign in with the seeded account.
 
 If the schema is missing the process exits with:

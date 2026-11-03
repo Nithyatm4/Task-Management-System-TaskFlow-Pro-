@@ -27,7 +27,7 @@ async function init() {
     const total = tasks.length;
     const todo = tasks.filter((t) => t.status === 'todo').length;
     const inprogress = tasks.filter((t) => t.status === 'inprogress').length;
-    const done = tasks.filter((t) => t.status === 'done').length;
+    const completed = tasks.filter((t) => t.status === 'completed' || t.status === 'done').length;
 
     let userCount = null;
     if (hasPermission('user:read:any')) {
@@ -44,7 +44,7 @@ async function init() {
         <div class="stat-card orange"><div class="stat-icon">${icon('zap',24)}</div>
           <div class="stat-info"><p>In Progress</p><h2>${inprogress}</h2></div></div>
         <div class="stat-card green"><div class="stat-icon">${icon('check-circle',24)}</div>
-          <div class="stat-info"><p>Completed</p><h2>${done}</h2></div></div>
+          <div class="stat-info"><p>Completed</p><h2>${completed}</h2></div></div>
         <div class="stat-card blue"><div class="stat-icon">${icon('list',24)}</div>
           <div class="stat-info"><p>To Do</p><h2>${todo}</h2></div></div>
       </div>

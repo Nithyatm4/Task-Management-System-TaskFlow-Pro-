@@ -29,6 +29,44 @@ router.get('/logs', validate({ query: schema.activityQuery }), controller.activi
 router.get('/stats', controller.stats);
 router.get('/', validate({ query: schema.listQuery }), controller.list);
 
+// ── task templates (static path: must precede `/:id`) ───────────────────────
+router.get('/task-templates', controller.listTemplates);
+
+router.post(
+  '/task-templates',
+  requirePermission('task:create'),
+  validate({ body: schema.templateCreate }),
+  controller.createTemplate
+);
+
+router.get(
+  '/task-templates/:templateId',
+  validate({ params: schema.templateIdParam }),
+  controller.getTemplate
+);
+
+router.put(
+  '/task-templates/:templateId',
+  requirePermission('task:update:own'),
+  validate({ params: schema.templateIdParam, body: schema.templateUpdate }),
+  controller.updateTemplate
+);
+
+router.delete(
+  '/task-templates/:templateId',
+  requirePermission('task:update:own'),
+  validate({ params: schema.templateIdParam }),
+  controller.deleteTemplate
+);
+
+// Create a task tree from a template (transactional parent + subtasks).
+router.post(
+  '/from-template',
+  requirePermission('task:create'),
+  validate({ body: schema.applyTemplateBody }),
+  controller.applyTemplate
+);
+
 router.post(
   '/',
   requirePermission('task:create'),
@@ -58,6 +96,50 @@ router.delete(
   validate({ params: schema.idParam }),
   requireTaskAccess('delete'),
   controller.remove
+);
+
+// ── subtasks ────────────────────────────────────────────────────────────────
+router.get(
+  '/:id/subtasks',
+  validate({ params: schema.idParam }),
+  requireTaskAccess('read'),
+  controller.listSubtasks
+);
+
+router.post(
+  '/:id/subtasks',
+  validate({ params: schema.idParam, body: schema.subtaskCreate }),
+  requireTaskAccess('update'),
+  controller.createSubtask
+);
+
+// ── dependencies ────────────────────────────────────────────────────────────
+router.get(
+  '/:id/dependencies',
+  validate({ params: schema.idParam }),
+  requireTaskAccess('read'),
+  controller.listDependencies
+);
+
+router.post(
+  '/:id/dependencies',
+  validate({ params: schema.idParam, body: schema.dependencyCreate }),
+  requireTaskAccess('update'),
+  controller.createDependency
+);
+
+router.delete(
+  '/:id/dependencies/:dependencyId',
+  validate({ params: schema.dependencyParam }),
+  requireTaskAccess('update'),
+  controller.deleteDependency
+);
+
+router.post(
+  '/:id/dependencies/:dependencyId/waive',
+  validate({ params: schema.dependencyParam, body: schema.waiveBody }),
+  requireTaskAccess('update'),
+  controller.waiveDependency
 );
 
 // ── sub-resources ───────────────────────────────────────────────────────────

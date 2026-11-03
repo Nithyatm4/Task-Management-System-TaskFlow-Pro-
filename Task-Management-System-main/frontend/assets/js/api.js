@@ -71,7 +71,12 @@ const v1Error = (json) => {
     ? error.details.map((d) => d.message).filter(Boolean).join('; ')
     : '';
   const message = error.message || (json && json.message) || 'Request failed';
-  return new Error(details ? `${message}: ${details}` : message);
+  const err = new Error(details ? `${message}: ${details}` : message);
+  // Pages need the machine-readable code (e.g. BLOCKED_BY_DEPENDENCIES) to
+  // decide whether to offer an override flow.
+  err.code = error.code || null;
+  err.details = error.details || null;
+  return err;
 };
 
 const apiV1 = {

@@ -307,28 +307,65 @@ Kept because the current frontend calls them (`layout.js`).
 
 ## Tasks
 
+Phase 5 turns tasks into a full work-management model: a seven-state lifecycle,
+subtasks, finish-to-start dependencies with authorised waivers, reusable
+templates, recurring tasks and derived progress.
+
+### Statuses and transitions
+
+| Status | Meaning |
+|---|---|
+| `backlog` | Captured, not scheduled |
+| `todo` | Scheduled and ready |
+| `inprogress` | Being worked on |
+| `in_review` | Waiting for review/acceptance |
+| `blocked` | Cannot proceed (dependency, external blocker) |
+| `completed` | Finished (terminal) |
+| `cancelled` | Abandoned (terminal) |
+
+`done` is accepted on input as a legacy alias and normalised to `completed`;
+reads always expose the canonical value.
+
+| From | Allowed next statuses |
+|---|---|
+| `backlog` | `todo`, `inprogress`, `cancelled` |
+| `todo` | `inprogress`, `blocked`, `backlog`, `cancelled` |
+| `inprogress` | `in_review`, `blocked`, `todo`, `completed`, `cancelled` |
+| `in_review` | `inprogress`, `completed`, `cancelled` |
+| `blocked` | `todo`, `inprogress`, `cancelled` |
+| `completed` | — |
+| `cancelled` | — |
+
+Any other move is rejected with `400 INVALID_TRANSITION` (details include
+`from`, `to` and `allowed`). Re-sending the current status is an idempotent
+no-op. Entering `completed` stamps `completed_at`; leaving it clears the stamp.
+
+Priorities are `critical | high | medium | low`.
+
 ### `GET /tasks` — authenticated
 
-Query: `page`, `limit`, `status` (`todo|inprogress|done`), `priority`
-(`high|medium|low`), `assigned_to`, `team_id`, `project_id`, `search`, `sort`
-(`createdAt|dueDate|priority|status|title`), `order` (`asc|desc`), `overdue`.
+Query: `page`, `limit` (max 100), `status` (`backlog|todo|inprogress|in_review|blocked|completed|cancelled`),
+`priority` (`critical|high|medium|low`), `assigned_to`, `team_id`, `project_id`,
+`parent_id`, `template_id`, `search`, `sort`
+(`createdAt|dueDate|priority|status|title`), `order` (`asc|desc`), `overdue`
+(excludes `completed`/`cancelled`).
 
-New in Phase 4: create/update accept `project_id` (must reference an existing,
-non-archived project → `400 INVALID_PROJECT` / `PROJECT_ARCHIVED`) and task
-responses carry `projectId` / `projectName`. This is how project detail pages
-list their tasks and how the documented progress calculation resolves.
-
-Visibility is enforced in SQL: `admin` and `task_manager` see everything, `viewer`
-sees only rows where they are the creator or the assignee.
+Visibility is enforced in SQL: callers with `task:read:any` see everything,
+everyone else sees only rows where they are the creator or the assignee.
 
 ```json
 {
   "success": true,
   "data": [{
     "id": 12, "title": "Ship v2", "description": "…", "priority": "high",
-    "status": "inprogress", "dueDate": "2026-11-04", "createdBy": 1,
-    "assignedTo": 4, "teamId": 2, "tags": ["release", "backend"],
+    "status": "inprogress", "dueDate": "2026-11-04", "startDate": "2026-10-20",
+    "estimatedHours": 16, "parentTaskId": null, "parentTitle": null,
+    "recurrenceRule": null, "templateId": null, "completedAt": null,
+    "createdBy": 1, "assignedTo": 4, "teamId": 2, "projectId": 3,
+    "tags": ["release", "backend"],
     "creatorName": "Admin", "assigneeName": "Asha", "teamName": "Platform",
+    "projectName": "Analytics Foundation",
+    "progress": 40, "subtasks": { "total": 5, "completed": 2 },
     "counts": { "attachments": 2, "comments": 5 },
     "createdAt": "…", "updatedAt": "…"
   }],
@@ -336,61 +373,183 @@ sees only rows where they are the creator or the assignee.
 }
 ```
 
-### `POST /tasks` — admin, task_manager
+`progress` is derived: with subtasks, completed ÷ total (rounded); without,
+`100` when `completed`, otherwise `0`.
+
+### `POST /tasks` — `task:create`
 
 | Field | Type | Default |
 |---|---|---|
 | `title` | string 1–200 | required |
 | `description` | string ≤5000 \| null | null |
-| `priority` | `high`\|`medium`\|`low` | `medium` |
-| `status` | `todo`\|`inprogress`\|`done` | `todo` |
-| `due_date` | `YYYY-MM-DD` \| null | null |
-| `assigned_to` | id \| null | null |
-| `team_id` | id \| null | null |
+| `priority` | `critical`\|`high`\|`medium`\|`low` | `medium` |
+| `status` | any status above (or `done`) | `todo` |
+| `start_date`, `due_date` | `YYYY-MM-DD` \| null | null |
+| `estimated_hours` | 0–999, ≤2 decimals \| null | null |
+| `assigned_to`, `team_id`, `project_id` | id \| null | null |
+| `parent_task_id` | id \| null | null |
+| `recurrence_rule` | `FREQ=DAILY\|WEEKLY\|MONTHLY[;INTERVAL=n]` | null |
 | `tags` | string ≤255 \| null | null |
 
-`201` with the task. Side effects: audit entry; if assigned to someone else, an
-in-app notification and (when e-mail is configured) an e-mail.
-Errors: `400 INVALID_ASSIGNEE` / `INACTIVE_ASSIGNEE` / `INVALID_TEAM` · `422`.
+Rules: `due_date` cannot precede `start_date` (`400 BAD_DATE_RANGE`); assignee
+must exist and be active; project must exist and not be archived. A subtask
+(`parent_task_id`) must point at a top-level task (one level only →
+`400 SUBTASK_NESTING_NOT_ALLOWED`) and inherits the parent's project/team.
+
+`201` with the task. Side effects: audit entry; assignment notification for a
+different assignee.
 
 ### `GET /tasks/stats` — authenticated
 
 SQL-computed aggregates scoped to the caller's visibility:
-`{ total, todo, inprogress, done, overdue, dueToday, unassigned }`.
+`{ total, backlog, todo, inprogress, in_review, blocked, completed, cancelled,
+done, overdue, dueToday, unassigned }`. `done` mirrors `completed` for legacy
+dashboards; `overdue` and `dueToday` ignore completed/cancelled tasks.
 
 ### `GET /tasks/logs` — authenticated
 
 Activity feed. Query: `page`, `limit`, `taskId`, `userId`.
-`viewer` is always scoped to their own entries; `userId` is honoured only for
-`admin` and `task_manager`.
+Viewers see only their own entries; `userId` is honoured only with
+`activity:read:any`.
 
 ### `GET /tasks/:id` — resource-checked
 
-Returns the task plus `comments[]`, `attachments[]` and `activity[]`.
-A `viewer` requesting a task they are not involved in receives **404**, not 403, so
-task ids cannot be enumerated.
+Returns the task plus `comments[]`, `attachments[]`, `activity[]`, `subtasks[]`,
+`subtaskProgress { total, completed, percent }`, `dependencies[]` and
+`dependents[]`. A caller without access receives **404**, not 403, so task ids
+cannot be enumerated.
 
 ### `PUT /tasks/:id` — resource-checked
 
-Any subset of the create fields. Omitted fields are left untouched.
-Side effects: audit entry; `status_changed` entry + notification when status moves;
-assignment notification for the new assignee and an "unassigned" notification for
-the previous one.
+Any subset of the create fields. Omitted fields are left untouched (except
+`status`, which is never nullable). A supplied `status` runs the same transition,
+dependency and recurrence logic as the status endpoint.
+
+Side effects: audit entry; `status_changed` entry + notification when the status
+moves; assignment notification for the new assignee and an "unassigned"
+notification for the previous one.
 
 ### `PATCH /tasks/:id/status` — resource-checked
 
 ```json
-{ "status": "done" }
+{ "status": "completed", "override_reason": "dependency delivered out of band" }
 ```
 
-`200` with `{ changed, task }`. Idempotent: an unchanged status returns
-`{ changed: false }` and writes no audit row.
+`200 { changed, task, overriddenDependencies[] }`. Idempotent: the current status
+returns `{ changed: false }` with no audit row.
+
+Completing a task with unfinished **mandatory** dependencies returns
+`400 BLOCKED_BY_DEPENDENCIES` and lists them under `details.blocking`. An
+authorised override (`task:approve` permission + `override_reason`) records a
+waiver (`waived_by`, `waived_at`, `waiver_reason`) on each blocking dependency
+and completes the task. Users without `task:approve` receive
+`403 OVERRIDE_NOT_ALLOWED`.
+
+Completing a task that has a `recurrence_rule` spawns the next occurrence
+(`todo`, dates advanced into the future, linked by `recurrence_parent_id`).
 
 ### `DELETE /tasks/:id` — resource-checked
 
-`admin` any · `task_manager` only tasks they created · `viewer` never.
-Hard delete (comments/attachments/notifications cascade). Audit entry is written
-with `task_id = NULL` so the deletion itself remains in the trail.
+Hard delete (subtasks, comments, attachments, dependencies and notifications
+cascade). Audit entry is written with `task_id = NULL` so the deletion itself
+remains in the trail.
+
+### `GET /tasks/:id/subtasks` — resource-checked
+
+`200 { subtasks[], progress: { total, completed, percent } }`.
+
+### `POST /tasks/:id/subtasks` — resource-checked
+
+Body: `title`, `description`, `priority`, `assigned_to`, `start_date`,
+`due_date`, `estimated_hours`. Creates a subtask under a top-level task; the
+parent's project is inherited. `201` with the task.
+
+### `GET /tasks/:id/dependencies` — resource-checked
+
+`200 { dependencies[], dependents[] }`.
+
+* dependency row: `id`, `dependsOnTaskId`, `dependsOnTitle`, `dependsOnStatus`,
+  `dependencyType`, `isMandatory`, `lagDays`, `waived`, `waivedAt`,
+  `waiverReason`.
+* dependent row: the reverse edge (`taskId`, `taskTitle`, `taskStatus`, …).
+
+### `POST /tasks/:id/dependencies` — resource-checked
+
+```json
+{ "depends_on_task_id": 7, "is_mandatory": true, "lag_days": 0 }
+```
+
+`201` with the row. Errors: `400 CANNOT_DEPEND_ON_SELF`,
+`400 INVALID_DEPENDENCY_TASK`, `409 DEPENDENCY_EXISTS`,
+`409 CYCLIC_DEPENDENCY` (the database trigger is the final guard).
+
+### `DELETE /tasks/:id/dependencies/:dependencyId` — resource-checked
+
+`200 { id, deleted: true }`.
+
+### `POST /tasks/:id/dependencies/:dependencyId/waive` — `task:approve`
+
+```json
+{ "reason": "Delivered out of band in the vendor portal" }
+```
+
+Records a waiver (`400` if already waived) so the predecessor no longer blocks
+completion. Reason is 3–500 characters; the waiver is audited.
+
+### `GET /tasks/task-templates` — authenticated
+
+Query: `includeInactive=true|1`. `200` with template rows including
+`itemCount`. Inactive templates are hidden by default.
+
+### `GET /tasks/task-templates/:templateId` — authenticated
+
+`200` with the template plus `items[]` (`title`, `description`, `priority`,
+`estimatedHours`, `offsetDays`, `position`).
+
+### `POST /tasks/task-templates` — `task:create`
+
+```json
+{
+  "name": "New hire onboarding",
+  "description": "First-week checklist",
+  "default_priority": "high",
+  "default_estimated_hours": 12,
+  "is_active": true,
+  "items": [
+    { "title": "Create accounts", "offset_days": 0 },
+    { "title": "Shadow the team", "offset_days": 2, "estimated_hours": 4 }
+  ]
+}
+```
+
+Names are unique case-insensitively (`409 TEMPLATE_NAME_TAKEN`). `items` is a
+set (max 50). `201` with the template.
+
+### `PUT /tasks/task-templates/:templateId` — creator or `task:update:any`
+
+Any subset of the create fields. Supplying `items` replaces the whole list;
+omitting it keeps the existing items. `403 TEMPLATE_ACCESS_DENIED` for other users.
+
+### `DELETE /tasks/task-templates/:templateId` — creator or `task:update:any`
+
+`200 { id, deleted: true }`. Tasks previously created from the template are kept.
+
+### `POST /tasks/from-template` — `task:create`
+
+```json
+{
+  "template_id": 3,
+  "project_id": 2,
+  "team_id": 1,
+  "assigned_to": 4,
+  "start_date": "2026-11-10"
+}
+```
+
+Creates the template's parent task plus all items as subtasks **in one
+transaction**. Subtask due dates are derived from `start_date + offset_days`;
+the parent's due date defaults to the furthest offset. `201` with the parent
+task.
 
 ### `POST /tasks/:id/comments` — resource-checked
 

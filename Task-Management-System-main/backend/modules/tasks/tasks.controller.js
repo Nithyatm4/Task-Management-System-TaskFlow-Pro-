@@ -28,7 +28,12 @@ const stats = asyncHandler(async (req, res) => {
 });
 
 const getOne = asyncHandler(async (req, res) => {
-  const { row, comments, attachments, activity } = await service.getTaskDetail(req.params.id);
+  const { row, comments, attachments, activity, subtasks, dependencies, dependents } =
+    await service.getTaskDetail(req.params.id);
+
+  const completedSubtasks = subtasks.filter((subtask) =>
+    ['completed', 'done'].includes(subtask.status)
+  ).length;
 
   return send(req, res, {
     data: {
@@ -57,6 +62,14 @@ const getOne = asyncHandler(async (req, res) => {
         userName: entry.user_name,
         createdAt: entry.created_at,
       })),
+      subtasks: subtasks.map(service.toTask),
+      subtaskProgress: {
+        total: subtasks.length,
+        completed: completedSubtasks,
+        percent: subtasks.length ? Math.round((completedSubtasks / subtasks.length) * 100) : 0,
+      },
+      dependencies: dependencies.map(service.toDependency),
+      dependents: dependents.map(service.toDependent),
     },
     // Legacy: raw rows, exactly as frontend/pages/task-detail.html reads them.
     legacy: {
@@ -64,6 +77,9 @@ const getOne = asyncHandler(async (req, res) => {
       comments,
       attachments,
       activity_logs: activity,
+      subtasks: subtasks.map(service.toLegacyTask),
+      dependencies,
+      dependents,
     },
   });
 });
@@ -87,10 +103,19 @@ const update = asyncHandler(async (req, res) => {
 });
 
 const updateStatus = asyncHandler(async (req, res) => {
-  const result = await service.changeStatus(req.params.id, req.body.status, req.user);
+  const result = await service.changeStatus(
+    req.params.id,
+    req.body.status,
+    req.user,
+    req.body.override_reason
+  );
 
   return send(req, res, {
-    data: { changed: result.changed, task: service.toTask(result.task) },
+    data: {
+      changed: result.changed,
+      task: service.toTask(result.task),
+      overriddenDependencies: result.overriddenDependencies || [],
+    },
     legacy: { message: 'Status updated' },
   });
 });
@@ -140,6 +165,122 @@ const deleteAttachment = asyncHandler(async (req, res) => {
   return send(req, res, {
     data: { id: result.id, deleted: true },
     legacy: { message: 'Attachment deleted' },
+  });
+});
+
+// ── subtasks ────────────────────────────────────────────────────────────────
+
+const listSubtasks = asyncHandler(async (req, res) => {
+  const result = await service.getSubtasks(req.params.id);
+
+  return send(req, res, {
+    data: result,
+    legacy: result.subtasks.map(service.toLegacyTask),
+  });
+});
+
+const createSubtask = asyncHandler(async (req, res) => {
+  const row = await service.createSubtask(req.params.id, req.body, req.user);
+
+  return created(req, res, {
+    data: service.toTask(row),
+    legacy: { message: 'Subtask created', taskId: Number(row.id) },
+  });
+});
+
+// ── dependencies ────────────────────────────────────────────────────────────
+
+const listDependencies = asyncHandler(async (req, res) => {
+  const data = await service.getDependencies(req.params.id);
+
+  return send(req, res, { data, legacy: data });
+});
+
+const createDependency = asyncHandler(async (req, res) => {
+  const dependency = await service.addDependency(req.params.id, req.body, req.user);
+
+  return created(req, res, {
+    data: dependency,
+    legacy: { message: 'Dependency added', dependency },
+  });
+});
+
+const deleteDependency = asyncHandler(async (req, res) => {
+  const result = await service.removeDependency(
+    req.params.id,
+    req.params.dependencyId,
+    req.user
+  );
+
+  return send(req, res, {
+    data: result,
+    legacy: { message: 'Dependency removed' },
+  });
+});
+
+const waiveDependency = asyncHandler(async (req, res) => {
+  const dependency = await service.waiveDependency(
+    req.params.id,
+    req.params.dependencyId,
+    req.body.reason,
+    req.user
+  );
+
+  return send(req, res, {
+    data: dependency,
+    legacy: { message: 'Dependency waived', dependency },
+  });
+});
+
+// ── templates ───────────────────────────────────────────────────────────────
+
+const listTemplates = asyncHandler(async (req, res) => {
+  const templates = await service.listTemplates({
+    includeInactive: req.query.includeInactive === 'true' || req.query.includeInactive === '1',
+  });
+
+  return send(req, res, { data: templates, legacy: templates });
+});
+
+const getTemplate = asyncHandler(async (req, res) => {
+  const template = await service.getTemplate(req.params.templateId);
+
+  return send(req, res, { data: template, legacy: template });
+});
+
+const createTemplate = asyncHandler(async (req, res) => {
+  const template = await service.createTemplate(req.body, req.user);
+
+  return created(req, res, {
+    data: template,
+    legacy: { message: 'Template created', templateId: template.id },
+  });
+});
+
+const updateTemplate = asyncHandler(async (req, res) => {
+  const template = await service.updateTemplate(req.params.templateId, req.body, req.user);
+
+  return send(req, res, {
+    data: template,
+    legacy: { message: 'Template updated', template },
+  });
+});
+
+const deleteTemplate = asyncHandler(async (req, res) => {
+  const result = await service.deleteTemplate(req.params.templateId, req.user);
+
+  return send(req, res, {
+    data: result,
+    legacy: { message: 'Template deleted' },
+  });
+});
+
+const applyTemplate = asyncHandler(async (req, res) => {
+  const row = await service.applyTemplate(req.body, req.user);
+
+  return created(req, res, {
+    data: service.toTask(row),
+    legacy: { message: 'Task created from template', taskId: Number(row.id) },
   });
 });
 
@@ -193,5 +334,17 @@ module.exports = {
   addComment,
   uploadAttachment,
   deleteAttachment,
+  listSubtasks,
+  createSubtask,
+  listDependencies,
+  createDependency,
+  deleteDependency,
+  waiveDependency,
+  listTemplates,
+  getTemplate,
+  createTemplate,
+  updateTemplate,
+  deleteTemplate,
+  applyTemplate,
   activityLogs,
 };

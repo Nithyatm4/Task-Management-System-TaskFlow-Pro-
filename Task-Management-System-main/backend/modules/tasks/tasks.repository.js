@@ -6,6 +6,8 @@ const db = require('../../config/database');
 
 const BASE_SELECT = `
   SELECT t.id, t.title, t.description, t.priority, t.status, t.due_date,
+         t.start_date, t.estimated_hours, t.parent_task_id,
+         t.recurrence_rule, t.template_id, t.completed_at, t.archived_at,
          t.created_by, t.assigned_to, t.team_id, t.project_id, t.tags,
          t.created_at, t.updated_at,
          u1.name AS creator_name,
@@ -13,13 +15,17 @@ const BASE_SELECT = `
          u2.avatar AS assignee_avatar,
          tm.name AS team_name,
          p.name AS project_name,
+         oc.title AS parent_title,
          (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
-         (SELECT COUNT(*) FROM comments c WHERE c.task_id = t.id) AS comment_count
+         (SELECT COUNT(*) FROM comments c WHERE c.task_id = t.id) AS comment_count,
+         (SELECT COUNT(*) FROM tasks s WHERE s.parent_task_id = t.id AND s.archived_at IS NULL) AS subtask_total,
+         (SELECT COUNT(*) FROM tasks s WHERE s.parent_task_id = t.id AND s.archived_at IS NULL AND s.status IN ('completed','done')) AS subtask_done
     FROM tasks t
     LEFT JOIN users u1 ON t.created_by = u1.id
     LEFT JOIN users u2 ON t.assigned_to = u2.id
     LEFT JOIN teams tm ON t.team_id = tm.id
-    LEFT JOIN projects p ON t.project_id = p.id`;
+    LEFT JOIN projects p ON t.project_id = p.id
+    LEFT JOIN tasks oc ON t.parent_task_id = oc.id`;
 
 const SORT_COLUMNS = {
   createdAt: 't.created_at',
@@ -27,9 +33,9 @@ const SORT_COLUMNS = {
   // SQLite has no FIELD() function, so the business ordering is expressed as an
   // explicit CASE. The ELSE branch puts anything unexpected last instead of NULL.
   priority:
-    "CASE t.priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END",
+    "CASE t.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END",
   status:
-    "CASE t.status WHEN 'todo' THEN 1 WHEN 'inprogress' THEN 2 WHEN 'done' THEN 3 ELSE 4 END",
+    "CASE t.status WHEN 'backlog' THEN 1 WHEN 'todo' THEN 2 WHEN 'inprogress' THEN 3 WHEN 'in_review' THEN 4 WHEN 'blocked' THEN 5 WHEN 'completed' THEN 6 WHEN 'done' THEN 6 WHEN 'cancelled' THEN 7 ELSE 8 END",
   title: 't.title',
 };
 
@@ -47,6 +53,8 @@ async function list(options) {
     assignedTo,
     teamId,
     projectId,
+    parentId,
+    templateId,
     search,
     overdue,
     limit = 20,
@@ -82,13 +90,23 @@ async function list(options) {
     conditions.push('t.project_id = ?');
     params.push(projectId);
   }
+  if (parentId) {
+    conditions.push('t.parent_task_id = ?');
+    params.push(parentId);
+  }
+  if (templateId) {
+    conditions.push('t.template_id = ?');
+    params.push(templateId);
+  }
   if (search) {
     conditions.push("(t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')");
     const term = `%${db.likeEscape(search)}%`;
     params.push(term, term);
   }
   if (overdue) {
-    conditions.push("t.due_date IS NOT NULL AND t.due_date < date('now') AND t.status <> 'done'");
+    conditions.push(
+      "t.due_date IS NOT NULL AND t.due_date < date('now') AND t.status NOT IN ('completed','done','cancelled')"
+    );
   }
 
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -115,21 +133,32 @@ async function stats({ visibilityClause, visibilityParams = [] } = {}) {
   const row = await db.queryOne(
     `SELECT
         COUNT(*) AS total,
+        SUM(CASE WHEN t.status = 'backlog' THEN 1 ELSE 0 END) AS backlog,
         SUM(CASE WHEN t.status = 'todo' THEN 1 ELSE 0 END) AS todo,
         SUM(CASE WHEN t.status = 'inprogress' THEN 1 ELSE 0 END) AS inprogress,
-        SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done,
-        SUM(CASE WHEN t.due_date IS NOT NULL AND t.due_date < date('now') AND t.status <> 'done' THEN 1 ELSE 0 END) AS overdue,
-        SUM(CASE WHEN t.due_date = date('now') AND t.status <> 'done' THEN 1 ELSE 0 END) AS dueToday,
+        SUM(CASE WHEN t.status = 'in_review' THEN 1 ELSE 0 END) AS in_review,
+        SUM(CASE WHEN t.status = 'blocked' THEN 1 ELSE 0 END) AS blocked,
+        SUM(CASE WHEN t.status IN ('completed','done') THEN 1 ELSE 0 END) AS completed,
+        SUM(CASE WHEN t.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+        SUM(CASE WHEN t.due_date IS NOT NULL AND t.due_date < date('now') AND t.status NOT IN ('completed','done','cancelled') THEN 1 ELSE 0 END) AS overdue,
+        SUM(CASE WHEN t.due_date = date('now') AND t.status NOT IN ('completed','done','cancelled') THEN 1 ELSE 0 END) AS dueToday,
         SUM(CASE WHEN t.assigned_to IS NULL THEN 1 ELSE 0 END) AS unassigned
      FROM tasks t ${where}`,
     visibilityParams
   );
 
+  const completed = Number(row?.completed || 0);
   return {
     total: Number(row?.total || 0),
+    backlog: Number(row?.backlog || 0),
     todo: Number(row?.todo || 0),
     inprogress: Number(row?.inprogress || 0),
-    done: Number(row?.done || 0),
+    in_review: Number(row?.in_review || 0),
+    blocked: Number(row?.blocked || 0),
+    completed,
+    cancelled: Number(row?.cancelled || 0),
+    // Legacy alias: earlier dashboards render a "Done" card from `done`.
+    done: completed,
     overdue: Number(row?.overdue || 0),
     dueToday: Number(row?.dueToday || 0),
     unassigned: Number(row?.unassigned || 0),
@@ -152,18 +181,25 @@ async function teamExists(teamId) {
 async function create(fields) {
   const { insertId } = await db.execute(
     `INSERT INTO tasks
-       (title, description, priority, status, due_date, created_by, assigned_to, team_id, project_id, tags)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (title, description, priority, status, due_date, start_date, estimated_hours,
+        created_by, assigned_to, team_id, project_id, parent_task_id, recurrence_rule,
+        template_id, tags)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       fields.title,
       fields.description ?? null,
       fields.priority ?? 'medium',
       fields.status ?? 'todo',
       fields.due_date ?? null,
+      fields.start_date ?? null,
+      fields.estimated_hours ?? null,
       fields.created_by,
       fields.assigned_to ?? null,
       fields.team_id ?? null,
       fields.project_id ?? null,
+      fields.parent_task_id ?? null,
+      fields.recurrence_rule ?? null,
+      fields.template_id ?? null,
       fields.tags ?? null,
     ]
   );
@@ -174,11 +210,13 @@ const COLUMN_BY_FIELD = {
   title: 'title',
   description: 'description',
   priority: 'priority',
-  status: 'status',
   due_date: 'due_date',
+  start_date: 'start_date',
+  estimated_hours: 'estimated_hours',
   assigned_to: 'assigned_to',
   team_id: 'team_id',
   project_id: 'project_id',
+  recurrence_rule: 'recurrence_rule',
   tags: 'tags',
 };
 
@@ -207,9 +245,13 @@ async function update(id, changes) {
 }
 
 async function updateStatus(id, status) {
+  // `completed_at` is part of the status write: entering a terminal-complete
+  // state stamps it, moving anywhere else clears it.
+  const enteringComplete = status === 'completed' || status === 'done';
   const { affectedRows } = await db.execute(
     `UPDATE tasks
         SET status = ?,
+            completed_at = ${enteringComplete ? "strftime('%Y-%m-%dT%H:%M:%fZ','now')" : 'NULL'},
             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id = ?`,
     [status, id]
@@ -280,6 +322,271 @@ async function removeAttachment(attachmentId) {
   return affectedRows > 0;
 }
 
+// ── subtasks ────────────────────────────────────────────────────────────────
+
+async function listSubtasks(parentId) {
+  return db.query(
+    `${BASE_SELECT} WHERE t.parent_task_id = ? ORDER BY t.created_at ASC, t.id ASC`,
+    [parentId]
+  );
+}
+
+// ── dependencies ────────────────────────────────────────────────────────────
+
+async function listDependencies(taskId) {
+  return db.query(
+    `SELECT d.id, d.task_id, d.depends_on_task_id, d.dependency_type, d.is_mandatory,
+            d.lag_days, d.waived_by, d.waived_at, d.waiver_reason, d.created_by, d.created_at,
+            dep.title AS depends_on_title, dep.status AS depends_on_status,
+            dep.due_date AS depends_on_due_date
+       FROM task_dependencies d
+       JOIN tasks dep ON dep.id = d.depends_on_task_id
+      WHERE d.task_id = ?
+      ORDER BY d.id ASC`,
+    [taskId]
+  );
+}
+
+async function listDependents(taskId) {
+  return db.query(
+    `SELECT d.id, d.task_id, d.depends_on_task_id, d.dependency_type, d.is_mandatory,
+            d.lag_days, d.waived_by, d.waived_at, d.waiver_reason,
+            t.title AS task_title, t.status AS task_status
+       FROM task_dependencies d
+       JOIN tasks t ON t.id = d.task_id
+      WHERE d.depends_on_task_id = ?
+      ORDER BY d.id ASC`,
+    [taskId]
+  );
+}
+
+async function findDependency(taskId, dependencyId) {
+  return db.queryOne(
+    'SELECT * FROM task_dependencies WHERE id = ? AND task_id = ? LIMIT 1',
+    [dependencyId, taskId]
+  );
+}
+
+async function findDependencyPair(taskId, dependsOnTaskId) {
+  return db.queryOne(
+    'SELECT * FROM task_dependencies WHERE task_id = ? AND depends_on_task_id = ? LIMIT 1',
+    [taskId, dependsOnTaskId]
+  );
+}
+
+async function insertDependency({ taskId, dependsOnTaskId, dependencyType, isMandatory, lagDays, createdBy }) {
+  const { insertId } = await db.execute(
+    `INSERT INTO task_dependencies
+       (task_id, depends_on_task_id, dependency_type, is_mandatory, lag_days, created_by)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [taskId, dependsOnTaskId, dependencyType, isMandatory ? 1 : 0, lagDays, createdBy]
+  );
+  return insertId;
+}
+
+async function removeDependency(id) {
+  const { affectedRows } = await db.execute('DELETE FROM task_dependencies WHERE id = ?', [id]);
+  return affectedRows > 0;
+}
+
+async function waiveDependency(id, { waivedBy, reason }) {
+  const { affectedRows } = await db.execute(
+    `UPDATE task_dependencies
+        SET waived_by = ?, waived_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), waiver_reason = ?
+      WHERE id = ?`,
+    [waivedBy, reason, id]
+  );
+  return affectedRows > 0;
+}
+
+/** Mandatory, unwaived dependencies whose predecessor is not finished. */
+async function unfinishedDependencies(taskId) {
+  return db.query(
+    `SELECT d.id, d.depends_on_task_id, dep.title, dep.status
+       FROM task_dependencies d
+       JOIN tasks dep ON dep.id = d.depends_on_task_id
+      WHERE d.task_id = ?
+        AND d.is_mandatory = 1
+        AND d.waived_at IS NULL
+        AND dep.status NOT IN ('completed','done','cancelled')
+      ORDER BY d.id ASC`,
+    [taskId]
+  );
+}
+
+async function taskExists(id) {
+  const row = await db.queryOne('SELECT id FROM tasks WHERE id = ? LIMIT 1', [id]);
+  return Boolean(row);
+}
+
+// ── templates ───────────────────────────────────────────────────────────────
+
+const TEMPLATE_SELECT = `
+  SELECT tt.id, tt.name, tt.description, tt.default_priority, tt.default_estimated_hours,
+         tt.created_by, tt.is_active, tt.created_at, tt.updated_at,
+         u.name AS creator_name,
+         (SELECT COUNT(*) FROM task_template_items i WHERE i.template_id = tt.id) AS item_count
+    FROM task_templates tt
+    JOIN users u ON tt.created_by = u.id`;
+
+async function listTemplates({ includeInactive = false } = {}) {
+  const where = includeInactive ? '' : 'WHERE tt.is_active = 1';
+  return db.query(`${TEMPLATE_SELECT} ${where} ORDER BY tt.name ASC, tt.id ASC`);
+}
+
+async function findTemplate(id) {
+  return db.queryOne(`${TEMPLATE_SELECT} WHERE tt.id = ? LIMIT 1`, [id]);
+}
+
+async function findTemplateByName(name) {
+  return db.queryOne(
+    'SELECT id FROM task_templates WHERE name = ? COLLATE NOCASE LIMIT 1',
+    [name]
+  );
+}
+
+async function createTemplate(fields) {
+  const { insertId } = await db.execute(
+    `INSERT INTO task_templates
+       (name, description, default_priority, default_estimated_hours, created_by, is_active)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      fields.name,
+      fields.description ?? null,
+      fields.default_priority ?? 'medium',
+      fields.default_estimated_hours ?? null,
+      fields.created_by,
+      fields.is_active === false ? 0 : 1,
+    ]
+  );
+  return insertId;
+}
+
+const TEMPLATE_COLUMNS = {
+  name: 'name',
+  description: 'description',
+  default_priority: 'default_priority',
+  default_estimated_hours: 'default_estimated_hours',
+  is_active: 'is_active',
+};
+
+async function updateTemplate(id, changes) {
+  const assignments = [];
+  const params = [];
+  for (const [field, column] of Object.entries(TEMPLATE_COLUMNS)) {
+    if (!Object.prototype.hasOwnProperty.call(changes, field)) continue;
+    assignments.push(`${column} = ?`);
+    params.push(field === 'is_active' ? (changes[field] ? 1 : 0) : changes[field]);
+  }
+  if (!assignments.length) return false;
+  params.push(id);
+  const { affectedRows } = await db.execute(
+    `UPDATE task_templates
+        SET ${assignments.join(', ')},
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE id = ?`,
+    params
+  );
+  return affectedRows > 0;
+}
+
+async function removeTemplate(id) {
+  const { affectedRows } = await db.execute('DELETE FROM task_templates WHERE id = ?', [id]);
+  return affectedRows > 0;
+}
+
+async function listTemplateItems(templateId) {
+  return db.query(
+    `SELECT id, template_id, parent_item_id, title, description, priority,
+            estimated_hours, offset_days, position, created_at
+       FROM task_template_items
+      WHERE template_id = ?
+      ORDER BY position ASC, id ASC`,
+    [templateId]
+  );
+}
+
+/** Replace the whole item list atomically (the API treats items as a set). */
+async function replaceTemplateItems(templateId, items) {
+  return db.transaction(async (handle) => {
+    handle.prepare('DELETE FROM task_template_items WHERE template_id = ?').run(templateId);
+    const insert = handle.prepare(
+      `INSERT INTO task_template_items
+         (template_id, title, description, priority, estimated_hours, offset_days, position)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    items.forEach((item, index) => {
+      insert.run(
+        templateId,
+        item.title,
+        item.description ?? null,
+        item.priority ?? 'medium',
+        item.estimated_hours ?? null,
+        item.offset_days ?? 0,
+        item.position ?? index
+      );
+    });
+    return items.length;
+  });
+}
+
+/**
+ * Atomic parent-task + subtask insert. Used by "create from template", where a
+ * half-created task tree would be worse than none at all.
+ */
+async function createWithSubtasks(parent, subtasks = []) {
+  return db.transaction(async (handle) => {
+    const insert = handle.prepare(
+      `INSERT INTO tasks
+         (title, description, priority, status, due_date, start_date, estimated_hours,
+          created_by, assigned_to, team_id, project_id, parent_task_id, recurrence_rule,
+          template_id, tags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    const parentResult = insert.run(
+      parent.title,
+      parent.description ?? null,
+      parent.priority ?? 'medium',
+      parent.status ?? 'todo',
+      parent.due_date ?? null,
+      parent.start_date ?? null,
+      parent.estimated_hours ?? null,
+      parent.created_by,
+      parent.assigned_to ?? null,
+      parent.team_id ?? null,
+      parent.project_id ?? null,
+      null,
+      parent.recurrence_rule ?? null,
+      parent.template_id ?? null,
+      parent.tags ?? null
+    );
+    const parentId = Number(parentResult.lastInsertRowid);
+
+    for (const sub of subtasks) {
+      insert.run(
+        sub.title,
+        sub.description ?? null,
+        sub.priority ?? 'medium',
+        'todo',
+        sub.due_date ?? null,
+        sub.start_date ?? null,
+        sub.estimated_hours ?? null,
+        parent.created_by,
+        sub.assigned_to ?? null,
+        parent.team_id ?? null,
+        parent.project_id ?? null,
+        parentId,
+        null,
+        parent.template_id ?? null,
+        null
+      );
+    }
+
+    return parentId;
+  });
+}
+
 module.exports = {
   SORT_COLUMNS,
   list,
@@ -297,4 +604,23 @@ module.exports = {
   addAttachment,
   findAttachment,
   removeAttachment,
+  listSubtasks,
+  listDependencies,
+  listDependents,
+  findDependency,
+  findDependencyPair,
+  insertDependency,
+  removeDependency,
+  waiveDependency,
+  unfinishedDependencies,
+  taskExists,
+  listTemplates,
+  findTemplate,
+  findTemplateByName,
+  createTemplate,
+  updateTemplate,
+  removeTemplate,
+  listTemplateItems,
+  replaceTemplateItems,
+  createWithSubtasks,
 };

@@ -28,6 +28,12 @@ It began as a student DBMS project and was rebuilt in phases:
    projects dashboard (`/projects/stats`); frontend `projects.html` and
    `project-detail.html` with create/edit modals, member management and
    `project_id` support in the tasks module.
+6. **Phase 5** — advanced task management: a server-enforced seven-state
+   lifecycle with `completed_at` bookkeeping, one-level subtasks with derived
+   parent progress, finish-to-start dependencies (cycle prevention, completion
+   blocking, authorised waivers), reusable task templates applied atomically,
+   recurring tasks that spawn their next occurrence, and a seven-column Kanban
+   board with drag-and-drop, filters and overdue/subtask indicators.
 
 The original MySQL target has been replaced by **SQLite** so the system runs with
 no database server, no credentials and no setup beyond `npm install`. The reasoning
@@ -46,16 +52,24 @@ and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
 * Password lifecycle: self-service change, one-time hashed reset tokens
   (`password_reset_tokens`), admin-generated temporary passwords, forced change
   on first sign-in, per-device session listing and revocation
-* Tasks: create, edit, reassign, change status, soft rules for deletion
-* Kanban-oriented statuses (`todo`, `inprogress`, `done`) and priorities, with
-  the full lifecycle (`backlog`, `in_review`, `blocked`, `completed`,
-  `cancelled`) accepted by the schema for Phase 5
+* Tasks: create, edit, reassign, start/due dates, estimates and a
+  server-enforced seven-state lifecycle (`backlog`, `todo`, `inprogress`,
+  `in_review`, `blocked`, `completed`, `cancelled`) with legal-transition
+  checks, `completed_at` bookkeeping and the `done` alias normalised to
+  `completed` (Phase 5)
+* Seven-column Kanban board with drag-and-drop status changes, project /
+  assignee / priority / search filters, overdue highlighting and subtask
+  progress indicators (Phase 5)
 * Projects, project membership and project roles, with database-enforced
   manager membership — now behind `/api/v1/projects` with member-scoped
   visibility, escalation guards, archive/restore and task-derived progress
   (Phase 4)
-* Subtasks (self-referencing tasks) and finish-to-start dependencies with
-  circular-dependency prevention and completion blocking
+* One-level subtasks whose completion drives the parent's `progress`, plus
+  finish-to-start dependencies with circular-dependency prevention, completion
+  blocking and audited waivers for users with `task:approve` (Phase 5)
+* Reusable task templates (parent + subtask items, applied in one transaction)
+  and recurring tasks (`FREQ=DAILY|WEEKLY|MONTHLY[;INTERVAL=n]`) that spawn the
+  next occurrence on completion (Phase 5)
 * Departments (hierarchical, with managers and member assignment) and teams
   with leaders
 * Time tracking: manual entries, running timers, weekly timesheets
@@ -104,8 +118,13 @@ Full instructions, including verification and troubleshooting, are in
 ## Usage
 
 * Sign in at <http://localhost:5000> with the seeded administrator.
-* Create tasks, assign them, set due dates and move them across the board.
-* Administrators manage accounts; task managers manage tasks and teams.
+* Create tasks with start/due dates, estimates and optional recurrence, then
+  drag them across the seven-column Kanban board (invalid moves are rejected
+  by the workflow).
+* Open a task to manage subtasks, dependencies and waivers; templates are
+  managed on the Templates page and can seed a whole task tree in one step.
+* Administrators manage accounts; project managers and team leaders manage
+  projects and tasks according to their permissions.
 * Viewers see and update only tasks they created or are assigned to.
 
 The canonical API is under `/api/v1`; interactive documentation lives in

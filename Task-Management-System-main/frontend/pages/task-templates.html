@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Task Templates – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<div class="modal-overlay" id="templateModal">
+  <div class="modal" style="max-width:760px">
+    <div class="modal-header">
+      <h3 id="modalTitle">New Template</h3>
+      <button class="modal-close" onclick="closeModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="templateId" />
+      <div class="form-group">
+        <label>Template Name *</label>
+        <input type="text" id="tplName" placeholder="e.g. New hire onboarding" />
+      </div>
+      <div class="form-group">
+        <label>Description</label>
+        <textarea id="tplDesc" rows="2" placeholder="What is this template for?"></textarea>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px">
+        <div class="form-group">
+          <label>Default Priority</label>
+          <select id="tplPriority">
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium" selected>Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Default Estimate (h)</label>
+          <input type="number" id="tplEstimate" min="0" max="999" step="0.25" placeholder="8" />
+        </div>
+        <div class="form-group">
+          <label>Status</label>
+          <select id="tplActive">
+            <option value="true" selected>Active</option>
+            <option value="false">Inactive</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">
+        <label style="margin:0;font-weight:600">Subtask items</label>
+        <button class="btn btn-sm btn-secondary" onclick="addItemRow()">+ Add item</button>
+      </div>
+      <p class="text-muted" style="font-size:12px;margin-top:0">
+        Offset = working days after the task start date. Items become subtasks of the created task.
+      </p>
+      <div id="itemRows"></div>
+      <div class="alert alert-error" id="formErr" style="display:none"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-primary" id="saveBtn" onclick="saveTemplate()">Save Template</button>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+const user = getUser();
+const canCreate = hasPermission('task:create');
+const canManageAny = hasPermission('task:update:any');
+renderLayout('Task Templates', 'Reusable task trees for repeatable work', 'tasks');
+
+let templates = [];
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+async function init() {
+  const content = document.getElementById('page-content');
+  content.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <h4>${icon('layout', 15)} Templates</h4>
+        <div style="display:flex;gap:8px">
+          <a class="btn btn-sm btn-secondary" href="/pages/tasks.html">${icon('check-square', 13)} Tasks</a>
+          ${canCreate ? `<button class="btn btn-primary btn-sm" onclick="openCreate()">${icon('plus', 14)} New Template</button>` : ''}
+        </div>
+      </div>
+      <div class="card-body" style="padding:0">
+        <div id="templateTable"><div class="loading">Loading templates…</div></div>
+      </div>
+    </div>`;
+  await loadTemplates();
+}
+
+async function loadTemplates() {
+  try {
+    templates = await apiV1.get('/tasks/task-templates?includeInactive=true');
+  } catch (e) {
+    templates = [];
+  }
+  renderTable();
+}
+
+function canManage(t) {
+  return canManageAny || Number(t.createdBy) === Number(user.id);
+}
+
+function renderTable() {
+  const host = document.getElementById('templateTable');
+  if (!templates.length) {
+    host.innerHTML = `<div class="empty-state"><p style="color:#94a3b8;padding:40px 0;text-align:center">
+      No templates yet.${canCreate ? ' Create one to standardise repeatable work.' : ''}</p></div>`;
+    return;
+  }
+
+  host.innerHTML = `<div class="table-wrapper"><table>
+    <thead><tr><th>Name</th><th>Priority</th><th>Estimate</th><th>Items</th><th>Status</th><th>Created By</th><th>Actions</th></tr></thead>
+    <tbody>${templates.map((t) => `
+      <tr>
+        <td>
+          <div class="task-title">${esc(t.name)}</div>
+          ${t.description ? `<div class="text-muted" style="font-size:12px">${esc(t.description)}</div>` : ''}
+        </td>
+        <td>${priorityBadge(t.defaultPriority)}</td>
+        <td>${t.defaultEstimatedHours === null ? '—' : t.defaultEstimatedHours + ' h'}</td>
+        <td>${t.itemCount}</td>
+        <td>${t.isActive ? '<span class="badge badge-done">Active</span>' : '<span class="badge badge-low">Inactive</span>'}</td>
+        <td>${esc(t.creatorName || '—')}</td>
+        <td>
+          <div class="flex gap-2">
+            ${canCreate && t.isActive ? `<button class="btn btn-sm btn-primary" onclick="useTemplate(${t.id})">${icon('plus', 12)} Use</button>` : ''}
+            ${canManage(t) ? `<button class="btn btn-sm btn-secondary" onclick="openEdit(${t.id})">${icon('pencil', 12)} Edit</button>` : ''}
+            ${canManage(t) ? `<button class="btn btn-sm btn-danger" onclick="removeTemplate(${t.id})">${icon('trash-2', 12)}</button>` : ''}
+          </div>
+        </td>
+      </tr>`).join('')}
+    </tbody></table></div>`;
+}
+
+function itemRow(item = {}) {
+  return `
+    <div class="template-item-row" style="display:grid;grid-template-columns:1.6fr 0.9fr 0.7fr 0.7fr auto;gap:8px;margin-bottom:8px;align-items:center">
+      <input type="text" class="item-title" placeholder="Subtask title" value="${esc(item.title || '')}" />
+      <select class="item-priority">
+        ${['critical','high','medium','low'].map((p) =>
+          `<option value="${p}" ${(item.priority || 'medium') === p ? 'selected' : ''}>${p.charAt(0).toUpperCase() + p.slice(1)}</option>`).join('')}
+      </select>
+      <input type="number" class="item-hours" min="0" max="999" step="0.25" placeholder="Hours" value="${item.estimatedHours ?? ''}" />
+      <input type="number" class="item-offset" min="0" max="365" placeholder="Offset" value="${item.offsetDays ?? 0}" />
+      <button class="btn btn-sm btn-danger" onclick="this.closest('.template-item-row').remove()">✕</button>
+    </div>`;
+}
+
+function addItemRow(item) {
+  document.getElementById('itemRows').insertAdjacentHTML('beforeend', itemRow(item));
+}
+
+function openCreate() {
+  document.getElementById('modalTitle').textContent = 'New Template';
+  document.getElementById('templateId').value = '';
+  document.getElementById('tplName').value = '';
+  document.getElementById('tplDesc').value = '';
+  document.getElementById('tplPriority').value = 'medium';
+  document.getElementById('tplEstimate').value = '';
+  document.getElementById('tplActive').value = 'true';
+  document.getElementById('itemRows').innerHTML = '';
+  addItemRow();
+  document.getElementById('formErr').style.display = 'none';
+  document.getElementById('templateModal').classList.add('open');
+}
+
+async function openEdit(id) {
+  try {
+    const t = await apiV1.get('/tasks/task-templates/' + id);
+    document.getElementById('modalTitle').textContent = 'Edit Template';
+    document.getElementById('templateId').value = t.id;
+    document.getElementById('tplName').value = t.name;
+    document.getElementById('tplDesc').value = t.description || '';
+    document.getElementById('tplPriority').value = t.defaultPriority;
+    document.getElementById('tplEstimate').value = t.defaultEstimatedHours ?? '';
+    document.getElementById('tplActive').value = String(t.isActive);
+    document.getElementById('itemRows').innerHTML = '';
+    (t.items.length ? t.items : [{}]).forEach(addItemRow);
+    document.getElementById('formErr').style.display = 'none';
+    document.getElementById('templateModal').classList.add('open');
+  } catch (e) { alert(e.message); }
+}
+
+function closeModal() { document.getElementById('templateModal').classList.remove('open'); }
+
+function collectItems() {
+  return [...document.querySelectorAll('.template-item-row')]
+    .map((row, index) => ({
+      title: row.querySelector('.item-title').value.trim(),
+      priority: row.querySelector('.item-priority').value,
+      estimated_hours: row.querySelector('.item-hours').value === ''
+        ? null
+        : Number(row.querySelector('.item-hours').value),
+      offset_days: Number(row.querySelector('.item-offset').value || 0),
+      position: index,
+    }))
+    .filter((item) => item.title.length > 0);
+}
+
+async function saveTemplate() {
+  const errEl = document.getElementById('formErr');
+  const btn = document.getElementById('saveBtn');
+  errEl.style.display = 'none';
+
+  const name = document.getElementById('tplName').value.trim();
+  if (!name) { errEl.textContent = 'A template name is required.'; errEl.style.display = 'block'; return; }
+  if (name.length > 120) { errEl.textContent = 'Template name must be at most 120 characters.'; errEl.style.display = 'block'; return; }
+
+  const estimateRaw = document.getElementById('tplEstimate').value;
+  const payload = {
+    name,
+    description: document.getElementById('tplDesc').value.trim() || null,
+    default_priority: document.getElementById('tplPriority').value,
+    default_estimated_hours: estimateRaw === '' ? null : Number(estimateRaw),
+    is_active: document.getElementById('tplActive').value === 'true',
+    items: collectItems(),
+  };
+
+  btn.disabled = true;
+  btn.textContent = 'Saving...';
+  const id = document.getElementById('templateId').value;
+  try {
+    if (id) await apiV1.put('/tasks/task-templates/' + id, payload);
+    else await apiV1.post('/tasks/task-templates', payload);
+    closeModal();
+    await loadTemplates();
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.style.display = 'block';
+  }
+  btn.disabled = false;
+  btn.textContent = 'Save Template';
+}
+
+async function removeTemplate(id) {
+  if (!confirm('Delete this template? Existing tasks created from it are kept.')) return;
+  try {
+    await apiV1.delete('/tasks/task-templates/' + id);
+    await loadTemplates();
+  } catch (e) { alert(e.message); }
+}
+
+function useTemplate(id) {
+  window.location.href = '/pages/create-task.html?template=' + id;
+}
+
+init();
+</script>
+</body>
+</html>

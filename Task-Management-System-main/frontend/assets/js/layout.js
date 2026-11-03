@@ -236,6 +236,7 @@ function formatDate(d) {
 
 function priorityBadge(p) {
   var map = {
+    critical: ['badge-high', 'alert-circle', 'Critical'],
     high:   ['badge-high',   'flame',             'High'],
     medium: ['badge-medium', 'minus-circle',      'Medium'],
     low:    ['badge-low',    'arrow-down-circle', 'Low'],
@@ -246,9 +247,14 @@ function priorityBadge(p) {
 
 function statusBadge(s) {
   var map = {
+    backlog:    ['badge-todo',       'inbox',        'Backlog'],
     todo:       ['badge-todo',       'list',         'To Do'],
     inprogress: ['badge-inprogress', 'zap',          'In Progress'],
-    done:       ['badge-done',       'check-circle', 'Done'],
+    in_review:  ['badge-inprogress', 'eye',          'In Review'],
+    blocked:    ['badge-high',       'alert-circle', 'Blocked'],
+    completed:  ['badge-done',       'check-circle', 'Completed'],
+    done:       ['badge-done',       'check-circle', 'Completed'],
+    cancelled:  ['badge-low',        'x',            'Cancelled'],
   };
   var arr = map[s] || map.todo;
   return '<span class="badge ' + arr[0] + '">' + icon(arr[1], 11) + ' ' + arr[2] + '</span>';

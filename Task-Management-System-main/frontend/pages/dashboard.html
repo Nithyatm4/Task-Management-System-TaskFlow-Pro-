@@ -24,9 +24,10 @@ async function loadDashboard() {
     const total = tasks.length;
     const todo = tasks.filter(t => t.status === 'todo').length;
     const inprogress = tasks.filter(t => t.status === 'inprogress').length;
-    const done = tasks.filter(t => t.status === 'done').length;
+    const completed = tasks.filter(t => t.status === 'completed' || t.status === 'done').length;
     const today = new Date().toISOString().split('T')[0];
-    const overdue = tasks.filter(t => t.due_date && t.due_date.split('T')[0] < today && t.status !== 'done').length;
+    const overdue = tasks.filter(t => t.due_date && t.due_date.split('T')[0] < today
+      && !['completed', 'done', 'cancelled'].includes(t.status)).length;
 
     const recent = tasks.slice(0, 8);
     content.innerHTML = `
@@ -34,7 +35,7 @@ async function loadDashboard() {
         <div class="stat-card blue"><div class="stat-icon">${icon('clipboard-list',24)}</div><div class="stat-info"><p>Total Tasks</p><h2>${total}</h2></div></div>
         <div class="stat-card blue"><div class="stat-icon">${icon('list',24)}</div><div class="stat-info"><p>To Do</p><h2>${todo}</h2></div></div>
         <div class="stat-card orange"><div class="stat-icon">${icon('zap',24)}</div><div class="stat-info"><p>In Progress</p><h2>${inprogress}</h2></div></div>
-        <div class="stat-card green"><div class="stat-icon">${icon('check-circle',24)}</div><div class="stat-info"><p>Completed</p><h2>${done}</h2></div></div>
+        <div class="stat-card green"><div class="stat-icon">${icon('check-circle',24)}</div><div class="stat-info"><p>Completed</p><h2>${completed}</h2></div></div>
         <div class="stat-card red"><div class="stat-icon">${icon('alert-circle',24)}</div><div class="stat-info"><p>Overdue</p><h2>${overdue}</h2></div></div>
       </div>
       <div class="card">

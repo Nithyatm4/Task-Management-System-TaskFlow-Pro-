@@ -15,11 +15,11 @@
 <script src="/assets/js/layout.js"></script>
 <script>
 requireAuth();
-const user    = getUser();
-const editId  = new URLSearchParams(window.location.search).get('edit');
-const isEdit  = !!editId;
+const user   = getUser();
+const editId = new URLSearchParams(window.location.search).get('edit');
+const isEdit = !!editId;
 
-if (!['admin','task_manager'].includes(user.role)) {
+if (!hasPermission('task:create')) {
   window.location.href = '/pages/dashboard.html';
 }
 
@@ -29,28 +29,47 @@ renderLayout(
   'tasks'
 );
 
+const STATUS_OPTIONS = [
+  ['backlog', 'Backlog'], ['todo', 'To Do'], ['inprogress', 'In Progress'],
+  ['in_review', 'In Review'], ['blocked', 'Blocked'], ['completed', 'Completed'],
+  ['cancelled', 'Cancelled'],
+];
+
 async function init() {
   const content = document.getElementById('page-content');
 
   content.innerHTML = `
-    <div style="max-width:700px">
+    <div style="max-width:760px">
       <div class="card">
         <div class="card-header">
           <h4>${isEdit ? icon('pencil',16) + ' Edit Task' : icon('plus',16) + ' New Task'}</h4>
         </div>
         <div class="card-body">
+          ${isEdit ? '' : `
           <div class="form-group">
-            <label>Task Title *</label>
-            <input type="text" id="taskTitle" placeholder="Enter a clear, descriptive title..." />
-          </div>
-          <div class="form-group">
-            <label>Description</label>
-            <textarea id="taskDesc" rows="4" placeholder="Describe what needs to be done..."></textarea>
+            <label>${icon('layout', 14)} Start from a template</label>
+            <select id="templateSelect" onchange="onTemplateChange()">
+              <option value="">— Blank task —</option>
+            </select>
+            <p class="text-muted" style="font-size:12px;margin-top:6px" id="templateHint">
+              Templates create a parent task plus its subtasks in one step.
+            </p>
+          </div>`}
+          <div id="blankFields">
+            <div class="form-group">
+              <label>Task Title *</label>
+              <input type="text" id="taskTitle" placeholder="Enter a clear, descriptive title..." />
+            </div>
+            <div class="form-group">
+              <label>Description</label>
+              <textarea id="taskDesc" rows="4" placeholder="Describe what needs to be done..."></textarea>
+            </div>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
             <div class="form-group">
               <label>Priority</label>
               <select id="taskPriority">
+                <option value="critical">Critical</option>
                 <option value="high">High</option>
                 <option value="medium" selected>Medium</option>
                 <option value="low">Low</option>
@@ -59,21 +78,35 @@ async function init() {
             <div class="form-group">
               <label>Status</label>
               <select id="taskStatus">
-                <option value="todo">To Do</option>
-                <option value="inprogress">In Progress</option>
-                <option value="done">Done</option>
+                ${STATUS_OPTIONS.map(([v, l]) => `<option value="${v}" ${v === 'todo' ? 'selected' : ''}>${l}</option>`).join('')}
               </select>
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px">
+            <div class="form-group">
+              <label>Start Date</label>
+              <input type="date" id="taskStart" />
+            </div>
             <div class="form-group">
               <label>Due Date</label>
               <input type="date" id="taskDue" />
             </div>
             <div class="form-group">
+              <label>Estimate (hours)</label>
+              <input type="number" id="taskEstimate" min="0" max="999" step="0.25" placeholder="e.g. 8" />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+            <div class="form-group">
               <label>Assign To</label>
               <select id="taskAssignee">
                 <option value="">— Unassigned —</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Project</label>
+              <select id="taskProject">
+                <option value="">No Project</option>
               </select>
             </div>
           </div>
@@ -88,6 +121,26 @@ async function init() {
               <label>Tags (comma-separated)</label>
               <input type="text" id="taskTags" placeholder="frontend, bug, urgent" />
             </div>
+          </div>
+          <div id="recurrenceBlock">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+              <div class="form-group">
+                <label>${icon('refresh-cw', 14)} Repeat</label>
+                <select id="taskRecurrence" onchange="onRecurrenceChange()">
+                  <option value="">Does not repeat</option>
+                  <option value="DAILY">Daily</option>
+                  <option value="WEEKLY">Weekly</option>
+                  <option value="MONTHLY">Monthly</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Every (intervals)</label>
+                <input type="number" id="taskRecurrenceInterval" min="1" max="52" value="1" disabled />
+              </div>
+            </div>
+            <p class="text-muted" style="font-size:12px;margin-top:-6px">
+              Completing a recurring task automatically creates the next occurrence.
+            </p>
           </div>
           <div class="alert alert-error"   id="formErr"     style="display:none"></div>
           <div class="alert alert-success" id="formSuccess" style="display:none"></div>
@@ -105,44 +158,96 @@ async function init() {
 
   await loadUsers();
   await loadTeams();
+  await loadProjects();
+  if (!isEdit) await loadTemplates();
   if (isEdit) await loadExisting();
 }
 
 async function loadUsers() {
   try {
-    const users = await api.get('/users');
+    const users = await apiV1.get('/users/assignable');
     const sel = document.getElementById('taskAssignee');
-    users.forEach(u => {
-      sel.innerHTML += '<option value="' + u.id + '">' + u.name + ' (' + u.role.replace('_',' ') + ')</option>';
+    users.forEach((u) => {
+      sel.innerHTML += '<option value="' + u.id + '">' + u.name + '</option>';
     });
-  } catch(e) {}
+  } catch (e) { /* permission-limited users simply get no options */ }
 }
 
 async function loadTeams() {
   try {
-    const teams = await api.get('/teams');
+    const teams = await apiV1.get('/teams');
     const sel = document.getElementById('taskTeam');
-    teams.forEach(t => {
+    teams.forEach((t) => {
       sel.innerHTML += '<option value="' + t.id + '">' + t.name + '</option>';
     });
-  } catch(e) {}
+  } catch (e) {}
+}
+
+async function loadProjects() {
+  try {
+    const projects = await apiV1.get('/projects?limit=100');
+    const sel = document.getElementById('taskProject');
+    projects.forEach((p) => {
+      sel.innerHTML += '<option value="' + p.id + '">' + (p.name || ('Project ' + p.id)) + '</option>';
+    });
+  } catch (e) {}
+}
+
+async function loadTemplates() {
+  try {
+    const templates = await apiV1.get('/tasks/task-templates');
+    const sel = document.getElementById('templateSelect');
+    templates.forEach((t) => {
+      sel.innerHTML += `<option value="${t.id}">${t.name}${t.itemCount ? ' (' + t.itemCount + ' subtasks)' : ''}</option>`;
+    });
+    const preselect = new URLSearchParams(window.location.search).get('template');
+    if (preselect) {
+      sel.value = preselect;
+      if (sel.value) onTemplateChange();
+    }
+  } catch (e) {}
+}
+
+function onTemplateChange() {
+  const selected = document.getElementById('templateSelect').value;
+  const usingTemplate = Boolean(selected);
+  document.getElementById('blankFields').style.display = usingTemplate ? 'none' : '';
+  document.getElementById('recurrenceBlock').style.display = usingTemplate ? 'none' : '';
+  ['taskPriority', 'taskStatus'].forEach((id) => {
+    document.getElementById(id).disabled = usingTemplate;
+  });
+}
+
+function onRecurrenceChange() {
+  document.getElementById('taskRecurrenceInterval').disabled =
+    !document.getElementById('taskRecurrence').value;
 }
 
 async function loadExisting() {
   try {
-    const t = await api.get('/tasks/' + editId);
+    const t = await apiV1.get('/tasks/' + editId);
     document.getElementById('taskTitle').value    = t.title || '';
     document.getElementById('taskDesc').value     = t.description || '';
     document.getElementById('taskPriority').value = t.priority || 'medium';
-    document.getElementById('taskStatus').value   = t.status || 'todo';
-    document.getElementById('taskDue').value      = t.due_date ? t.due_date.split('T')[0] : '';
-    document.getElementById('taskAssignee').value = t.assigned_to || '';
-    document.getElementById('taskTeam').value     = t.team_id || '';
-    document.getElementById('taskTags').value     = t.tags || '';
-  } catch(e) {
+    document.getElementById('taskStatus').value   = t.status === 'done' ? 'completed' : (t.status || 'todo');
+    document.getElementById('taskStart').value    = t.startDate || '';
+    document.getElementById('taskDue').value      = t.dueDate || '';
+    document.getElementById('taskEstimate').value = t.estimatedHours ?? '';
+    document.getElementById('taskAssignee').value = t.assignedTo || '';
+    document.getElementById('taskProject').value  = t.projectId || '';
+    document.getElementById('taskTeam').value     = t.teamId || '';
+    document.getElementById('taskTags').value     = (t.tags || []).join(', ');
+  } catch (e) {
     document.getElementById('formErr').textContent = 'Could not load task.';
     document.getElementById('formErr').style.display = 'block';
   }
+}
+
+function recurrenceRule() {
+  const freq = document.getElementById('taskRecurrence').value;
+  if (!freq) return null;
+  const interval = Math.max(1, Number(document.getElementById('taskRecurrenceInterval').value) || 1);
+  return interval === 1 ? `FREQ=${freq}` : `FREQ=${freq};INTERVAL=${interval}`;
 }
 
 async function saveTask() {
@@ -152,22 +257,61 @@ async function saveTask() {
   errEl.style.display = 'none';
   sucEl.style.display = 'none';
 
+  const templateId = isEdit ? null : document.getElementById('templateSelect').value;
+  const startDate = document.getElementById('taskStart').value || null;
+  const dueDate = document.getElementById('taskDue').value || null;
+
+  if (!isEdit && templateId) {
+    btn.disabled = true;
+    btn.textContent = 'Creating...';
+    try {
+      const created = await apiV1.post('/tasks/from-template', {
+        template_id: Number(templateId),
+        project_id: document.getElementById('taskProject').value || null,
+        team_id: document.getElementById('taskTeam').value || null,
+        assigned_to: document.getElementById('taskAssignee').value || null,
+        start_date: startDate,
+        due_date: dueDate,
+      });
+      sucEl.textContent = 'Task created from template with its subtasks!';
+      sucEl.style.display = 'block';
+      setTimeout(() => { window.location.href = `/pages/task-detail.html?id=${created.id}`; }, 800);
+      return;
+    } catch (e) {
+      errEl.textContent = e.message || 'Failed to create from template.';
+      errEl.style.display = 'block';
+      btn.disabled = false;
+      btn.textContent = 'Create Task';
+      return;
+    }
+  }
+
   const title = document.getElementById('taskTitle').value.trim();
   if (!title) {
     errEl.textContent = 'Task title is required.';
     errEl.style.display = 'block';
     return;
   }
+  if (startDate && dueDate && dueDate < startDate) {
+    errEl.textContent = 'The due date cannot be before the start date.';
+    errEl.style.display = 'block';
+    return;
+  }
 
+  const estimateRaw = document.getElementById('taskEstimate').value;
   const payload = {
     title,
-    description: document.getElementById('taskDesc').value.trim(),
+    description: document.getElementById('taskDesc').value.trim() || null,
     priority:    document.getElementById('taskPriority').value,
     status:      document.getElementById('taskStatus').value,
-    due_date:    document.getElementById('taskDue').value || null,
+    start_date:  startDate,
+    due_date:    dueDate,
+    estimated_hours: estimateRaw === '' ? null : Number(estimateRaw),
     assigned_to: document.getElementById('taskAssignee').value || null,
+    project_id:  document.getElementById('taskProject').value || null,
     team_id:     document.getElementById('taskTeam').value || null,
     tags:        document.getElementById('taskTags').value.trim() || null,
+    recurrence_rule: recurrenceRule(),
   };
 
   btn.disabled = true;
@@ -175,14 +319,15 @@ async function saveTask() {
 
   try {
     if (isEdit) {
-      await api.put('/tasks/' + editId, payload);
+      await apiV1.put('/tasks/' + editId, payload);
+      sucEl.textContent = 'Task updated!';
     } else {
-      await api.post('/tasks', payload);
+      await apiV1.post('/tasks', payload);
+      sucEl.textContent = 'Task created! The assignee will be notified.';
     }
-    sucEl.textContent = isEdit ? 'Task updated!' : 'Task created! Assignee will be notified.';
     sucEl.style.display = 'block';
-    setTimeout(function(){ navigate('tasks'); }, 1000);
-  } catch(e) {
+    setTimeout(function () { isEdit ? navigate('tasks') : navigate('tasks'); }, 900);
+  } catch (e) {
     errEl.textContent = e.message || 'Failed to save.';
     errEl.style.display = 'block';
     btn.disabled = false;
