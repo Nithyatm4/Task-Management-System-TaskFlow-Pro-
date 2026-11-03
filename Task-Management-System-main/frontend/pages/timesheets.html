@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Timesheets – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/time.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<!-- Manual time entry modal -->
+<div class="modal-overlay" id="entryModal">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 id="entryModalTitle">Log Time</h3>
+      <button class="modal-close" onclick="closeEntryModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="entryId" />
+      <div class="form-group"><label>Date *</label><input type="date" id="entryDate" /></div>
+      <div class="form-group"><label>Task</label>
+        <select id="entryTask"><option value="">— No task —</option></select>
+      </div>
+      <div class="form-group"><label>Project</label>
+        <select id="entryProject"><option value="">— No project —</option></select>
+      </div>
+      <div class="form-group"><label>Hours *</label>
+        <input type="number" id="entryHours" min="0.02" max="24" step="0.25" placeholder="1.5" />
+      </div>
+      <div class="form-group"><label>Description</label>
+        <textarea id="entryDescription" rows="3" placeholder="What did you work on?"></textarea>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:14px;color:var(--dark)">
+        <input type="checkbox" id="entryBillable" /> Billable
+      </label>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeEntryModal()">Cancel</button>
+      <button class="btn btn-primary" id="entrySaveBtn" onclick="saveEntry()">Save Entry</button>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+const sessionUser = getUser();
+const canTrack = hasPermission('time:track:own');
+const canApprove = hasPermission('time:approve');
+const canReadAny = hasPermission('time:read:any');
+
+renderLayout('Timesheets', 'Track time, submit weekly sheets and review your team', 'timesheets');
+
+const state = {
+  mode: 'week',
+  weekStart: mondayOf(todayStr()),
+  month: todayStr().slice(0, 7),
+  entries: [],
+  sheet: null,
+  workload: null,
+  running: null,
+  tasks: [],
+  projects: [],
+};
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+
+function pad(n) { return String(n).padStart(2, '0'); }
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function parseDay(value) { return new Date(`${value}T00:00:00`); }
+function addDays(value, amount) {
+  const d = parseDay(value);
+  d.setDate(d.getDate() + amount);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function mondayOf(value) {
+  const d = parseDay(value);
+  const offset = (d.getDay() + 6) % 7;
+  return addDays(value, -offset);
+}
+function formatDay(value) {
+  if (!value) return '—';
+  return parseDay(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+function formatRange(start, end) {
+  return `${formatDay(start)} – ${parseDay(end).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+}
+function hoursLabel(value) {
+  const number = Number(value || 0);
+  return `${number % 1 === 0 ? number : number.toFixed(2)} h`;
+}
+function minutesToHours(minutes) { return Number((Number(minutes || 0) / 60).toFixed(2)); }
+function statusBadge(status) {
+  const map = {
+    draft: ['badge-todo', 'Draft'],
+    submitted: ['badge-inprogress', 'Submitted'],
+    approved: ['badge-done', 'Approved'],
+    rejected: ['badge-high', 'Rejected'],
+  };
+  const item = map[status] || ['badge-todo', status];
+  return `<span class="badge ${item[0]}">${esc(item[1])}</span>`;
+}
+function utilClass(percent) {
+  return percent > 100 ? 'over' : percent >= 85 ? 'warn' : '';
+}
+
+async function init() {
+  document.getElementById('page-content').innerHTML = `
+    <div class="card" style="margin-bottom:20px">
+      <div class="card-body">
+        <div class="time-toolbar">
+          <div class="seg-control">
+            <button id="tabWeekBtn" class="active" onclick="setMode('week')">Week</button>
+            <button id="tabMonthBtn" onclick="setMode('month')">Month</button>
+          </div>
+          <div class="week-nav" id="weekNav">
+            <button class="btn btn-sm btn-secondary" onclick="shiftWeek(-1)" title="Previous week">${icon('chevron-left', 14)}</button>
+            <input type="date" id="weekInput" onchange="onWeekChange(this.value)" />
+            <button class="btn btn-sm btn-secondary" onclick="shiftWeek(1)" title="Next week">${icon('chevron-right', 14)}</button>
+            <button class="btn btn-sm btn-secondary" onclick="goThisWeek()">This week</button>
+            <span class="week-label" id="weekLabel"></span>
+          </div>
+          <div class="week-nav" id="monthNav" style="display:none">
+            <input type="month" id="monthInput" onchange="onMonthChange(this.value)" />
+            <span class="week-label" id="monthLabel"></span>
+          </div>
+          <div style="margin-left:auto;display:flex;gap:8px" id="toolbarActions">
+            <button class="btn btn-sm btn-secondary" onclick="loadWeek()" title="Refresh">${icon('refresh-cw', 14)}</button>
+            ${canTrack ? `<button class="btn btn-primary btn-sm" onclick="openEntryModal()">${icon('plus', 14)} Log time</button>` : ''}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="weekView">
+      <div class="stats-grid" id="weekStats"></div>
+      <div class="timer-panel" id="timerPanel"></div>
+      <div class="card">
+        <div class="card-header">
+          <h4>${icon('clock', 15)} Week entries</h4>
+          <div style="display:flex;gap:8px;align-items:center" id="sheetActions"></div>
+        </div>
+        <div class="card-body">
+          <div class="table-wrapper" id="entriesTable"></div>
+        </div>
+      </div>
+      <div class="card" id="approvalsCard" style="margin-top:20px;display:none">
+        <div class="card-header">
+          <h4>${icon('clipboard-check', 15)} Timesheets awaiting approval</h4>
+          <button class="btn btn-sm btn-secondary" onclick="loadApprovals()">${icon('refresh-cw', 13)} Refresh</button>
+        </div>
+        <div class="card-body">
+          <div class="table-wrapper" id="approvalsTable"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="monthView" style="display:none">
+      <div class="stats-grid" id="monthStats"></div>
+      <div class="card">
+        <div class="card-header"><h4>${icon('calendar', 15)} Monthly timesheets</h4></div>
+        <div class="card-body"><div class="table-wrapper" id="monthTable"></div></div>
+      </div>
+    </div>`;
+
+  await loadReferenceData();
+  await Promise.all([loadWeek(), canApprove ? loadApprovals() : Promise.resolve()]);
+}
+
+async function loadReferenceData() {
+  const [tasks, projects] = await Promise.all([
+    apiV1.get('/tasks?limit=100').catch(() => []),
+    apiV1.get('/projects?limit=100').catch(() => []),
+  ]);
+  state.tasks = Array.isArray(tasks) ? tasks : [];
+  state.projects = Array.isArray(projects) ? projects : [];
+
+  document.getElementById('entryTask').innerHTML = '<option value="">— No task —</option>'
+    + state.tasks.map((task) => `<option value="${task.id}">${esc(task.title)} (#${task.id})</option>`).join('');
+  document.getElementById('entryProject').innerHTML = '<option value="">— No project —</option>'
+    + state.projects.map((project) => `<option value="${project.id}">${esc(project.name)}</option>`).join('');
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  document.getElementById('tabWeekBtn').classList.toggle('active', mode === 'week');
+  document.getElementById('tabMonthBtn').classList.toggle('active', mode === 'month');
+  document.getElementById('weekNav').style.display = mode === 'week' ? '' : 'none';
+  document.getElementById('monthNav').style.display = mode === 'month' ? '' : 'none';
+  document.getElementById('weekView').style.display = mode === 'week' ? '' : 'none';
+  document.getElementById('monthView').style.display = mode === 'month' ? '' : 'none';
+  if (mode === 'month') loadMonth();
+}
+
+function onWeekChange(value) {
+  if (!value) return;
+  state.weekStart = mondayOf(value);
+  loadWeek();
+}
+function onMonthChange(value) {
+  if (!value) return;
+  state.month = value;
+  loadMonth();
+}
+function shiftWeek(amount) {
+  state.weekStart = addDays(state.weekStart, amount * 7);
+  loadWeek();
+}
+function goThisWeek() {
+  state.weekStart = mondayOf(todayStr());
+  loadWeek();
+}
+function openWeek(start) {
+  state.weekStart = mondayOf(start);
+  setMode('week');
+  loadWeek();
+}
+
+async function loadWeek() {
+  const from = state.weekStart;
+  const to = addDays(from, 6);
+  document.getElementById('weekInput').value = from;
+  document.getElementById('weekLabel').textContent = formatRange(from, to);
+  document.getElementById('weekStats').innerHTML = '<div class="empty-inline">Loading week…</div>';
+
+  try {
+    const [entries, sheets, workload, running] = await Promise.all([
+      apiV1.get(`/time/entries?from=${from}&to=${to}&user_id=${sessionUser.id}&limit=100`),
+      apiV1.get(`/time/timesheets?week_start=${from}&user_id=${sessionUser.id}&limit=10`),
+      apiV1.get(`/time/workload?week_start=${from}&user_id=${sessionUser.id}`),
+      apiV1.get('/time/timer'),
+    ]);
+
+    state.entries = Array.isArray(entries) ? entries : [];
+    state.sheet = (Array.isArray(sheets) ? sheets : [])[0] || null;
+    state.workload = (workload && workload.users && workload.users[0]) || null;
+    state.running = running || null;
+
+    renderWeek();
+    renderTimer();
+    if (canApprove) loadApprovals();
+  } catch (error) {
+    document.getElementById('weekStats').innerHTML = '';
+    document.getElementById('entriesTable').innerHTML = `<div class="empty-inline">${esc(error.message)}</div>`;
+  }
+}
+
+function renderWeek() {
+  const logged = minutesToHours(state.entries.reduce((sum, entry) => sum + Number(entry.minutes || 0), 0));
+  const estimated = state.workload ? Number(state.workload.estimatedHours || 0) : 0;
+  const capacity = state.workload ? Number(state.workload.capacityHours || 0) : 0;
+  const available = capacity - estimated;
+  const percent = capacity > 0 ? (estimated / capacity) * 100 : 0;
+
+  document.getElementById('weekStats').innerHTML = `
+    <div class="time-stat">
+      <div class="ts-icon">${icon('clock', 20)}</div>
+      <div><div class="ts-label">Logged this week</div><div class="ts-value">${hoursLabel(logged)}</div>
+        <div class="ts-hint">${state.entries.length} entr${state.entries.length === 1 ? 'y' : 'ies'}</div></div>
+    </div>
+    <div class="time-stat">
+      <div class="ts-icon">${icon('activity', 20)}</div>
+      <div><div class="ts-label">Estimated workload</div><div class="ts-value">${hoursLabel(estimated)}</div>
+        <div class="ts-hint">Allocated from task estimates</div></div>
+    </div>
+    <div class="time-stat">
+      <div class="ts-icon">${icon('gauge', 20)}</div>
+      <div style="flex:1"><div class="ts-label">Utilisation</div>
+        <div class="ts-value">${percent.toFixed(0)}%</div>
+        <div class="util-bar ${utilClass(percent)}" style="margin-top:6px"><span style="width:${Math.min(100, percent)}%"></span></div>
+      </div>
+    </div>
+    <div class="time-stat">
+      <div class="ts-icon" style="background:${available < 0 ? 'rgba(220,38,38,.1)' : 'rgba(22,163,74,.1)'};color:${available < 0 ? '#dc2626' : '#16a34a'}">
+        ${icon(available < 0 ? 'alert-circle' : 'check-circle', 20)}
+      </div>
+      <div><div class="ts-label">Available capacity</div>
+        <div class="ts-value" style="color:${available < 0 ? '#dc2626' : 'var(--dark)'}">${hoursLabel(available)}</div>
+        <div class="ts-hint">${hoursLabel(capacity)} weekly capacity</div></div>
+    </div>`;
+
+  renderSheetActions();
+  renderEntries();
+}
+
+function renderSheetActions() {
+  const host = document.getElementById('sheetActions');
+  if (!state.sheet) {
+    host.innerHTML = '<span class="text-muted" style="font-size:13px">No timesheet yet — log time to create one.</span>';
+    return;
+  }
+
+  host.innerHTML = `${statusBadge(state.sheet.status)}
+    <span class="text-muted" style="font-size:13px">${hoursLabel(state.sheet.totalHours)}</span>
+    ${canTrack && ['draft', 'rejected'].includes(state.sheet.status) && state.entries.length
+      ? `<button class="btn btn-primary btn-sm" onclick="submitSheet()">${icon('send', 13)} Submit for approval</button>`
+      : ''}`;
+}
+
+function renderEntries() {
+  const host = document.getElementById('entriesTable');
+  if (!state.entries.length) {
+    host.innerHTML = '<div class="empty-inline">No time logged this week. Start the timer or add an entry manually.</div>';
+    return;
+  }
+
+  host.innerHTML = `<table>
+    <thead><tr>
+      <th>Date</th><th>Task / Project</th><th>Description</th><th>Hours</th>
+      <th>Billable</th><th>Status</th><th></th>
+    </tr></thead>
+    <tbody>${state.entries.map((entry) => {
+      const editable = canTrack && ['draft', 'rejected'].includes(entry.status) && entry.userId === sessionUser.id;
+      const label = entry.taskTitle || entry.projectName || '—';
+      const sub = entry.taskTitle && entry.projectName ? entry.projectName : '';
+      return `<tr>
+        <td style="white-space:nowrap">${formatDay(entry.entryDate)}</td>
+        <td><div style="font-weight:600;color:var(--dark)">${esc(label)}</div>
+          ${sub ? `<div class="text-muted" style="font-size:12px">${esc(sub)}</div>` : ''}</td>
+        <td>${esc(entry.description || '—')}</td>
+        <td class="hours-strong">${hoursLabel(entry.hours)}</td>
+        <td>${entry.billable ? '<span class="badge badge-done">Billable</span>' : '<span class="text-muted">—</span>'}</td>
+        <td>${statusBadge(entry.status)}</td>
+        <td style="white-space:nowrap">${editable ? `
+          <button class="btn btn-sm btn-secondary" onclick="openEntryModal(${entry.id})" title="Edit">${icon('pencil', 13)}</button>
+          <button class="btn btn-sm btn-secondary" onclick="deleteEntry(${entry.id})" title="Delete">${icon('trash-2', 13)}</button>` : ''}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+function renderTimer() {
+  const panel = document.getElementById('timerPanel');
+  const running = state.running;
+  panel.classList.toggle('running', Boolean(running));
+
+  const taskOptions = ['<option value="">— No task —</option>']
+    .concat(state.tasks.map((task) => `<option value="${task.id}" ${running && running.taskId === task.id ? 'selected' : ''}>${esc(task.title)} (#${task.id})</option>`))
+    .join('');
+
+  if (running) {
+    panel.innerHTML = `
+      <div>
+        <div class="ts-label" style="font-size:11px;color:var(--gray);font-weight:700;text-transform:uppercase">Timer running</div>
+        <div class="timer-clock" id="timerClock">00:00:00</div>
+      </div>
+      <div style="flex:1;min-width:220px">
+        <div style="font-weight:700;color:var(--dark)">${esc(running.taskTitle || running.projectName || 'No task selected')}</div>
+        <div class="text-muted" style="font-size:13px">${esc(running.description || 'Started ' + new Date(running.startedAt).toLocaleTimeString())}</div>
+      </div>
+      ${canTrack ? `<button class="btn btn-primary" onclick="stopTimer()">${icon('square', 14)} Stop timer</button>` : ''}`;
+    updateClock();
+    clearInterval(window._timerTick);
+    window._timerTick = setInterval(updateClock, 1000);
+    return;
+  }
+
+  clearInterval(window._timerTick);
+  panel.innerHTML = `
+    <div>
+      <div class="ts-label" style="font-size:11px;color:var(--gray);font-weight:700;text-transform:uppercase">Timer</div>
+      <div class="timer-clock">00:00:00</div>
+    </div>
+    ${canTrack ? `
+      <div class="timer-fields">
+        <select id="timerTask">${taskOptions}</select>
+        <input type="text" id="timerDescription" placeholder="What are you working on?" />
+      </div>
+      <button class="btn btn-primary" onclick="startTimer()">${icon('play', 14)} Start timer</button>
+    ` : '<div class="text-muted">Your role can review time but not track it.</div>'}`;
+}
+
+function updateClock() {
+  const clock = document.getElementById('timerClock');
+  if (!clock || !state.running) return;
+  const elapsed = Math.max(0, Date.now() - new Date(state.running.startedAt).getTime());
+  const total = Math.floor(elapsed / 1000);
+  clock.textContent = `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+}
+
+async function startTimer() {
+  const taskValue = document.getElementById('timerTask').value;
+  const description = document.getElementById('timerDescription').value.trim();
+  try {
+    await apiV1.post('/time/timer/start', {
+      task_id: taskValue ? Number(taskValue) : null,
+      description: description || null,
+      billable: true,
+    });
+    await loadWeek();
+  } catch (error) {
+    alert(error.message);
+  }
+}
+
+async function stopTimer() {
+  try {
+    await apiV1.post('/time/timer/stop');
+    await loadWeek();
+  } catch (error) {
+    alert(error.message);
+  }
+}
+
+async function submitSheet() {
+  if (!state.sheet) return;
+  if (!confirm('Submit this timesheet for approval? You will not be able to edit it afterwards.')) return;
+  try {
+    await apiV1.post(`/time/timesheets/${state.sheet.id}/submit`);
+    await loadWeek();
+  } catch (error) {
+    alert(error.message);
+  }
+}
+
+function openEntryModal(entryId) {
+  const entry = entryId ? state.entries.find((item) => item.id === entryId) : null;
+  document.getElementById('entryModalTitle').textContent = entry ? 'Edit Time Entry' : 'Log Time';
+  document.getElementById('entryId').value = entry ? entry.id : '';
+  const today = todayStr();
+  const defaultDate = mondayOf(today) === state.weekStart ? today : state.weekStart;
+  document.getElementById('entryDate').value = entry ? entry.entryDate : defaultDate;
+  document.getElementById('entryDate').disabled = Boolean(entry);
+  document.getElementById('entryTask').value = entry && entry.taskId ? String(entry.taskId) : '';
+  document.getElementById('entryProject').value = entry && entry.projectId ? String(entry.projectId) : '';
+  document.getElementById('entryHours').value = entry ? (entry.minutes / 60) : '';
+  document.getElementById('entryDescription').value = entry ? (entry.description || '') : '';
+  document.getElementById('entryBillable').checked = entry ? Boolean(entry.billable) : true;
+  document.getElementById('entryModal').classList.add('open');
+}
+
+function closeEntryModal() {
+  document.getElementById('entryModal').classList.remove('open');
+}
+
+async function saveEntry() {
+  const id = document.getElementById('entryId').value;
+  const date = document.getElementById('entryDate').value;
+  const taskValue = document.getElementById('entryTask').value;
+  const projectValue = document.getElementById('entryProject').value;
+  const hours = Number(document.getElementById('entryHours').value);
+  const description = document.getElementById('entryDescription').value.trim();
+  const billable = document.getElementById('entryBillable').checked;
+  const minutes = Math.round(hours * 60);
+
+  if (!date) return alert('Choose the date you worked.');
+  if (!minutes || minutes < 1 || minutes > 1440) return alert('Enter hours between 0.02 and 24.');
+
+  const payload = {
+    minutes,
+    task_id: taskValue ? Number(taskValue) : null,
+    project_id: projectValue ? Number(projectValue) : null,
+    description: description || null,
+    billable,
+  };
+
+  try {
+    document.getElementById('entrySaveBtn').disabled = true;
+    if (id) {
+      await apiV1.put(`/time/entries/${id}`, payload);
+    } else {
+      await apiV1.post('/time/entries', { ...payload, entry_date: date });
+    }
+    closeEntryModal();
+    await loadWeek();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    document.getElementById('entrySaveBtn').disabled = false;
+  }
+}
+
+async function deleteEntry(id) {
+  if (!confirm('Delete this time entry?')) return;
+  try {
+    await apiV1.delete(`/time/entries/${id}`);
+    await loadWeek();
+  } catch (error) {
+    alert(error.message);
+  }
+}
+
+async function loadApprovals() {
+  if (!canApprove) return;
+  const card = document.getElementById('approvalsCard');
+  card.style.display = '';
+  const host = document.getElementById('approvalsTable');
+  host.innerHTML = '<div class="empty-inline">Loading approvals…</div>';
+  try {
+    const sheets = await apiV1.get('/time/timesheets?status=submitted&limit=50');
+    const rows = Array.isArray(sheets) ? sheets : [];
+    if (!rows.length) {
+      host.innerHTML = '<div class="empty-inline">No submitted timesheets waiting for review.</div>';
+      return;
+    }
+    host.innerHTML = `<table><thead><tr>
+      <th>Employee</th><th>Week</th><th>Hours</th><th>Submitted</th><th></th>
+    </tr></thead><tbody>${rows.map((sheet) => `<tr>
+      <td style="font-weight:600">${esc(sheet.userName || '—')}</td>
+      <td>${formatRange(sheet.weekStart, sheet.weekEnd)}</td>
+      <td><div class="hours-strong">${hoursLabel(sheet.totalHours)}</div>
+        <div class="text-muted" style="font-size:11px">${sheet.entryCount} entr${sheet.entryCount === 1 ? 'y' : 'ies'}</div></td>
+      <td>${sheet.submittedAt ? new Date(sheet.submittedAt).toLocaleDateString() : '—'}</td>
+      <td><div class="approval-actions">
+        <button class="btn btn-sm btn-primary" title="Approve timesheet" aria-label="Approve timesheet" onclick="reviewSheet(${sheet.id}, 'approve')">${icon('check', 13)}</button>
+        <button class="btn btn-sm btn-secondary" title="Reject timesheet" aria-label="Reject timesheet" onclick="reviewSheet(${sheet.id}, 'reject')">${icon('x', 13)}</button>
+      </div></td>
+    </tr>`).join('')}</tbody></table>`;
+  } catch (error) {
+    host.innerHTML = `<div class="empty-inline">${esc(error.message)}</div>`;
+  }
+}
+
+async function reviewSheet(id, action) {
+  let comment = null;
+  if (action === 'reject') {
+    comment = prompt('Reason for rejection:');
+    if (comment === null) return;
+  } else if (!confirm('Approve this timesheet?')) {
+    return;
+  }
+  try {
+    await apiV1.post(`/time/timesheets/${id}/${action}`, { comment });
+    await Promise.all([loadApprovals(), loadWeek()]);
+  } catch (error) {
+    alert(error.message);
+  }
+}
+
+async function loadMonth() {
+  document.getElementById('monthInput').value = state.month;
+  const label = parseDay(`${state.month}-01`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  document.getElementById('monthLabel').textContent = label;
+  document.getElementById('monthStats').innerHTML = '<div class="empty-inline">Loading month…</div>';
+
+  try {
+    const sheets = await apiV1.get(`/time/timesheets?month=${state.month}&user_id=${sessionUser.id}&limit=100`);
+    const rows = Array.isArray(sheets) ? sheets : [];
+    const totalHours = rows.reduce((sum, sheet) => sum + Number(sheet.totalHours || 0), 0);
+    const entryCount = rows.reduce((sum, sheet) => sum + Number(sheet.entryCount || 0), 0);
+    const approved = rows.filter((sheet) => sheet.status === 'approved').length;
+
+    document.getElementById('monthStats').innerHTML = `
+      <div class="time-stat"><div class="ts-icon">${icon('clock', 20)}</div>
+        <div><div class="ts-label">Total hours</div><div class="ts-value">${hoursLabel(totalHours)}</div>
+        <div class="ts-hint">${entryCount} entries</div></div></div>
+      <div class="time-stat"><div class="ts-icon">${icon('calendar', 20)}</div>
+        <div><div class="ts-label">Weeks logged</div><div class="ts-value">${rows.length}</div>
+        <div class="ts-hint">${approved} approved</div></div></div>
+      <div class="time-stat"><div class="ts-icon">${icon('check-circle', 20)}</div>
+        <div><div class="ts-label">Average per week</div>
+        <div class="ts-value">${hoursLabel(rows.length ? totalHours / rows.length : 0)}</div>
+        <div class="ts-hint">Across submitted weeks</div></div></div>`;
+
+    const host = document.getElementById('monthTable');
+    if (!rows.length) {
+      host.innerHTML = '<div class="empty-inline">No timesheets in this month.</div>';
+      return;
+    }
+    host.innerHTML = `<table><thead><tr>
+      <th>Week</th><th>Status</th><th>Entries</th><th>Hours</th><th>Submitted</th><th>Reviewed by</th><th></th>
+    </tr></thead><tbody>${rows.map((sheet) => `<tr>
+      <td style="font-weight:600">${formatRange(sheet.weekStart, sheet.weekEnd)}</td>
+      <td>${statusBadge(sheet.status)}</td>
+      <td>${sheet.entryCount}</td>
+      <td class="hours-strong">${hoursLabel(sheet.totalHours)}</td>
+      <td>${sheet.submittedAt ? new Date(sheet.submittedAt).toLocaleDateString() : '—'}</td>
+      <td>${esc(sheet.reviewedByName || '—')}</td>
+      <td><button class="btn btn-sm btn-secondary" onclick="openWeek('${sheet.weekStart}')">Open</button></td>
+    </tr>`).join('')}</tbody></table>`;
+  } catch (error) {
+    document.getElementById('monthStats').innerHTML = '';
+    document.getElementById('monthTable').innerHTML = `<div class="empty-inline">${esc(error.message)}</div>`;
+  }
+}
+
+document.getElementById('entryModal').addEventListener('click', function (event) {
+  if (event.target === this) closeEntryModal();
+});
+
+init();
+</script>
+</body>
+</html>

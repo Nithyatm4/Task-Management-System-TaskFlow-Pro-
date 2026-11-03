@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Workload – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/time.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+const sessionUser = getUser();
+const canReadAny = hasPermission('time:read:any');
+const canSeeDepartments = hasPermission('department:read');
+const canSeeTeams = hasPermission('team:read');
+
+renderLayout('Workload', 'Capacity, estimates and overload warnings for the week', 'workload');
+
+const state = { weekStart: mondayOf(todayStr()), departmentId: '', teamId: '', data: null, departments: [], teams: [] };
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+function pad(n) { return String(n).padStart(2, '0'); }
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function parseDay(value) { return new Date(`${value}T00:00:00`); }
+function addDays(value, amount) {
+  const d = parseDay(value); d.setDate(d.getDate() + amount);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function mondayOf(value) {
+  const d = parseDay(value);
+  return addDays(value, -((d.getDay() + 6) % 7));
+}
+function formatDay(value) {
+  return parseDay(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+function formatRange(start, end) {
+  return `${formatDay(start)} – ${parseDay(end).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+}
+function hoursLabel(value) {
+  const number = Number(value || 0);
+  return `${number % 1 === 0 ? number : number.toFixed(2)} h`;
+}
+function utilClass(percent) {
+  return percent > 100 ? 'over' : percent >= 85 ? 'warn' : '';
+}
+function workloadState(row) {
+  if (row.overloaded) return { cls: 'over', label: 'Overloaded' };
+  if (row.utilizationPercent >= 85) return { cls: 'warn', label: 'Near capacity' };
+  return { cls: 'ok', label: 'Available' };
+}
+
+async function init() {
+  document.getElementById('page-content').innerHTML = `
+    <div class="card" style="margin-bottom:20px">
+      <div class="card-body">
+        <div class="time-toolbar">
+          <div class="week-nav">
+            <button class="btn btn-sm btn-secondary" onclick="shiftWeek(-1)" title="Previous week">${icon('chevron-left', 14)}</button>
+            <input type="date" id="weekInput" onchange="onWeekChange(this.value)" />
+            <button class="btn btn-sm btn-secondary" onclick="shiftWeek(1)" title="Next week">${icon('chevron-right', 14)}</button>
+            <button class="btn btn-sm btn-secondary" onclick="goThisWeek()">This week</button>
+            <span class="week-label" id="weekLabel"></span>
+          </div>
+          ${canReadAny ? `
+          <div class="form-group" id="departmentFilter" style="display:${canSeeDepartments ? '' : 'none'}">
+            <label>Department</label><select id="departmentSelect" onchange="onFilterChange()"><option value="">All departments</option></select>
+          </div>
+          <div class="form-group" id="teamFilter" style="display:${canSeeTeams ? '' : 'none'}">
+            <label>Team</label><select id="teamSelect" onchange="onFilterChange()"><option value="">All teams</option></select>
+          </div>` : ''}
+          <div style="margin-left:auto;display:flex;gap:8px">
+            <button class="btn btn-sm btn-secondary" onclick="loadWorkload()">${icon('refresh-cw', 14)} Refresh</button>
+            ${canReadAny ? '<span class="text-muted" style="font-size:12px;align-self:center">Capacity is configured per user in User Management.</span>' : ''}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="overloadHost"></div>
+    <div class="stats-grid" id="workloadStats"></div>
+
+    <div class="card">
+      <div class="card-header">
+        <h4>${icon('gauge', 15)} ${canReadAny ? 'Team workload' : 'My workload'}</h4>
+        <span class="text-muted" style="font-size:13px">Estimate allocation is spread across each task's working days.</span>
+      </div>
+      <div class="card-body">
+        <div class="table-wrapper" id="workloadTable"></div>
+      </div>
+    </div>`;
+
+  if (canReadAny) await loadFilters();
+  await loadWorkload();
+}
+
+async function loadFilters() {
+  const requests = [];
+  if (canSeeDepartments) {
+    requests.push(apiV1.get('/departments?limit=100').then((rows) => {
+      state.departments = Array.isArray(rows) ? rows : [];
+      document.getElementById('departmentSelect').innerHTML = '<option value="">All departments</option>'
+        + state.departments.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
+    }).catch(() => {}));
+  }
+  if (canSeeTeams) {
+    requests.push(apiV1.get('/teams?limit=100').then((rows) => {
+      state.teams = Array.isArray(rows) ? rows : [];
+      document.getElementById('teamSelect').innerHTML = '<option value="">All teams</option>'
+        + state.teams.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+    }).catch(() => {}));
+  }
+  await Promise.all(requests);
+}
+
+function onWeekChange(value) {
+  if (!value) return;
+  state.weekStart = mondayOf(value);
+  loadWorkload();
+}
+function shiftWeek(amount) {
+  state.weekStart = addDays(state.weekStart, amount * 7);
+  loadWorkload();
+}
+function goThisWeek() {
+  state.weekStart = mondayOf(todayStr());
+  loadWorkload();
+}
+function onFilterChange() {
+  state.departmentId = document.getElementById('departmentSelect')?.value || '';
+  state.teamId = document.getElementById('teamSelect')?.value || '';
+  loadWorkload();
+}
+
+async function loadWorkload() {
+  document.getElementById('weekInput').value = state.weekStart;
+  document.getElementById('weekLabel').textContent = formatRange(state.weekStart, addDays(state.weekStart, 6));
+  document.getElementById('workloadStats').innerHTML = '<div class="empty-inline">Loading workload…</div>';
+
+  const params = new URLSearchParams({ week_start: state.weekStart });
+  if (state.departmentId) params.set('department_id', state.departmentId);
+  if (state.teamId) params.set('team_id', state.teamId);
+
+  try {
+    state.data = await apiV1.get(`/time/workload?${params.toString()}`);
+    renderWorkload();
+  } catch (error) {
+    document.getElementById('workloadStats').innerHTML = '';
+    document.getElementById('workloadTable').innerHTML = `<div class="empty-inline">${esc(error.message)}</div>`;
+  }
+}
+
+function renderWorkload() {
+  const data = state.data || {};
+  const rows = data.users || [];
+  const summary = data.summary || {};
+
+  document.getElementById('workloadStats').innerHTML = `
+    <div class="time-stat"><div class="ts-icon">${icon('users', 20)}</div>
+      <div><div class="ts-label">People</div><div class="ts-value">${summary.users || 0}</div>
+      <div class="ts-hint">${canReadAny ? 'Active employees' : 'Just you'}</div></div></div>
+    <div class="time-stat"><div class="ts-icon">${icon('gauge', 20)}</div>
+      <div><div class="ts-label">Team capacity</div><div class="ts-value">${hoursLabel(summary.capacityHours)}</div>
+      <div class="ts-hint">Configurable weekly hours</div></div></div>
+    <div class="time-stat"><div class="ts-icon">${icon('activity', 20)}</div>
+      <div><div class="ts-label">Estimated workload</div><div class="ts-value">${hoursLabel(summary.estimatedHours)}</div>
+      <div class="ts-hint">From open task estimates</div></div></div>
+    <div class="time-stat"><div class="ts-icon" style="background:rgba(22,163,74,.1);color:#16a34a">${icon('clock', 20)}</div>
+      <div><div class="ts-label">Logged this week</div><div class="ts-value">${hoursLabel(summary.actualHours)}</div>
+      <div class="ts-hint">Actual time entries</div></div></div>
+    <div class="time-stat"><div class="ts-icon" style="background:rgba(220,38,38,.1);color:#dc2626">${icon('alert-circle', 20)}</div>
+      <div><div class="ts-label">Overloaded</div><div class="ts-value">${summary.overloadedUsers || 0}</div>
+      <div class="ts-hint">Above capacity</div></div></div>`;
+
+  const overloaded = rows.filter((row) => row.overloaded);
+  const banner = document.getElementById('overloadHost');
+  if (overloaded.length) {
+    banner.innerHTML = `<div class="overload-banner">${icon('alert-circle', 20)}
+      <div><strong>Overload warning:</strong> ${overloaded.map((row) => `${esc(row.name)} (+${hoursLabel(row.overByHours)})`).join(', ')}
+      ${overloaded.length === 1 ? 'is' : 'are'} assigned more estimated work than their available capacity this week.</div></div>`;
+  } else {
+    banner.innerHTML = '';
+  }
+
+  const host = document.getElementById('workloadTable');
+  if (!rows.length) {
+    host.innerHTML = '<div class="empty-inline">No active employees match these filters.</div>';
+    return;
+  }
+
+  host.innerHTML = `<table>
+    <thead><tr>
+      <th>Employee</th><th>Assigned</th><th>Pending</th><th>Overdue</th><th>High priority</th>
+      <th>Estimated</th><th>Capacity</th><th>Available</th><th>Utilisation</th><th>Status</th><th></th>
+    </tr></thead>
+    <tbody>${rows.map((row) => {
+      const util = workloadState(row);
+      return `<tr class="workload-row" onclick="toggleDetail(${row.userId})">
+        <td><div class="user-cell"><div class="avatar-sm">${esc((row.name || '?').charAt(0).toUpperCase())}</div>
+          <div><div class="user-cell-name">${esc(row.name)}</div>
+          <div class="user-cell-email">${esc(row.departmentName || roleLabel(row.role))}</div></div></div></td>
+        <td>${row.assignedTasks}</td>
+        <td>${row.pendingTasks}</td>
+        <td style="${row.overdueTasks ? 'color:#c0392b;font-weight:700' : ''}">${row.overdueTasks}</td>
+        <td>${row.highPriorityTasks}</td>
+        <td class="hours-strong">${hoursLabel(row.estimatedHours)}</td>
+        <td>${hoursLabel(row.capacityHours)}</td>
+        <td style="${row.availableHours < 0 ? 'color:#c0392b;font-weight:700' : ''}">${hoursLabel(row.availableHours)}</td>
+        <td><div class="util-text">${Number(row.utilizationPercent).toFixed(0)}%</div>
+          <div class="util-bar ${utilClass(row.utilizationPercent)}"><span style="width:${Math.min(100, row.utilizationPercent)}%"></span></div></td>
+        <td><span class="status-dot ${util.cls}"></span>${util.label}</td>
+        <td><button class="btn btn-sm btn-secondary" onclick="event.stopPropagation();toggleDetail(${row.userId})">${icon('eye', 13)}</button></td>
+      </tr>
+      <tr class="workload-detail-row" id="detail-${row.userId}" style="display:none"><td colspan="11">
+        <div class="workload-detail-grid">
+          <div>
+            <div style="font-weight:700;color:var(--dark);margin-bottom:10px">${icon('calendar', 14)} Weekly distribution</div>
+            <div class="week-strip">${row.week.map((day) => `
+              <div class="week-day ${day.weekend ? 'weekend' : ''}">
+                <div class="wd-label">${esc(day.weekday)}</div>
+                <div class="wd-value">${day.estimatedHours ? hoursLabel(day.estimatedHours) : '—'}</div>
+                <div class="wd-sub">${day.actualHours ? hoursLabel(day.actualHours) + ' logged' : 'no time'}</div>
+              </div>`).join('')}</div>
+          </div>
+          <div>
+            <div style="font-weight:700;color:var(--dark);margin-bottom:10px">${icon('check-square', 14)} Open tasks (${row.tasks.length})</div>
+            ${row.tasks.length ? `<div class="table-wrapper"><table>
+              <thead><tr><th>Task</th><th>Priority</th><th>Due</th><th>Estimate</th><th>This week</th></tr></thead>
+              <tbody>${row.tasks.map((task) => `<tr>
+                <td><div style="font-weight:600;color:var(--dark)">${esc(task.title)}</div>
+                  <div class="text-muted" style="font-size:12px">${esc(task.projectName || 'No project')}</div></td>
+                <td>${priorityBadge(task.priority)}</td>
+                <td style="${task.overdue ? 'color:#c0392b;font-weight:700' : ''}">${task.dueDate ? formatDay(task.dueDate) : '—'}</td>
+                <td>${task.estimatedHours == null ? '—' : hoursLabel(task.estimatedHours)}</td>
+                <td class="hours-strong">${hoursLabel(task.allocatedHours)}</td>
+              </tr>`).join('')}</tbody></table></div>`
+              : '<div class="empty-inline">No open assigned tasks.</div>'}
+          </div>
+        </div>
+      </td></tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+function toggleDetail(userId) {
+  const detail = document.getElementById(`detail-${userId}`);
+  if (!detail) return;
+  detail.style.display = detail.style.display === 'none' ? '' : 'none';
+}
+
+init();
+</script>
+</body>
+</html>

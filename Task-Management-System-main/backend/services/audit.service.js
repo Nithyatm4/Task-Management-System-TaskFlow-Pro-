@@ -27,6 +27,12 @@ const ACTIONS = Object.freeze({
   TEAM_MEMBER_REMOVED: 'team_member_removed',
   USER_UPDATED: 'user_updated',
   USER_DELETED: 'user_deleted',
+  TIME_ENTRY_CREATED: 'time_entry_created',
+  TIME_ENTRY_UPDATED: 'time_entry_updated',
+  TIME_ENTRY_DELETED: 'time_entry_deleted',
+  TIMESHEET_SUBMITTED: 'timesheet_submitted',
+  TIMESHEET_APPROVED: 'timesheet_approved',
+  TIMESHEET_REJECTED: 'timesheet_rejected',
 });
 
 /**

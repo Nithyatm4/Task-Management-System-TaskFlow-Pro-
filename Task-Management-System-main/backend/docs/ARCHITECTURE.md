@@ -1,4 +1,4 @@
-﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-5)
+﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-6)
 
 ## 1. Shape
 
@@ -225,6 +225,31 @@ viewer               (rank 10) â†’ read-only +
 
 Legacy aliases `admin` â†’ `system_admin` and `task_manager` â†’ `project_manager`
 are accepted on input and normalised before persisting.
+
+### Time tracking and workload (Phase 6)
+
+`modules/time/` adds timers, manual entries, weekly/monthly timesheets,
+capability-aware workload and five workforce reports. It follows the same
+route → controller → service → repository contract and adds **no migration**:
+the Phase 2 schema already contains `time_entries`, `timesheets` and
+`users.capacity_hours_per_week`.
+
+| Concern | Implementation |
+|---|---|
+| One running timer | service check plus the partial unique index `uq_time_entries_running` — a race cannot create two |
+| Ownership | every entry/sheet read and write resolves the owner again in the service; `time:read:any` is the only cross-user grant |
+| Immutability | entries are editable only while their weekly sheet is `draft`/`rejected`; `submitted`/`approved` writes fail with `409 TIMESHEET_LOCKED` |
+| Approval separation | `time:approve` allows review, but the service rejects self-approval independently of the grant |
+| Transactions | `createEntryForWeek` and timesheet review update the entry and its sheet in one `db.transaction` |
+| Week boundary | all date maths is date-only UTC; `week_start` is normalised to Monday, so clients cannot invent week shapes |
+| Workload | task estimates are allocated over working days and clipped to the selected week, then compared with the per-user capacity |
+| Audit | `time_entry_created`, `time_entry_updated`, `time_entry_deleted`, `timesheet_submitted`, `timesheet_approved` and `timesheet_rejected` join the activity log |
+
+The reports reuse the same repository layer as workload: estimated-vs-actual,
+utilisation, time by project, time by task and weekly trends. Monthly
+timesheets are a reported aggregation of weekly records; there is deliberately
+no duplicate monthly table.
+
 
 ## 6. Validation
 

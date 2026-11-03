@@ -658,6 +658,128 @@ tasks straight from the tasks endpoint.
 
 ---
 
+## Time tracking, workload and reports
+
+New in Phase 6. This module deliberately reuses the Phase 2 tables
+(`time_entries`, `timesheets`) and `users.capacity_hours_per_week`; it adds no
+migration and no duplicate tables. Every path is authenticated, and both mounts
+serve the same routers (`/api/v1/time` returns `{ success, data, meta }`, while
+`/api/time` returns legacy shapes and bare arrays for list endpoints).
+
+Business rules enforced in the service layer (not only in the UI):
+
+- one running timer per user, also protected by the partial unique index
+  `uq_time_entries_running`;
+- a user can only create, edit or delete **their own** entries, and only while
+  the entry's weekly timesheet is `draft` or `rejected`;
+- `submitted` and `approved` timesheets are immutable — corrections require a
+  manager rejection, and the audit trail is the edit history;
+- a running timer blocks timesheet submission (`400 RUNNING_TIMER`);
+- no self-approval (`403 SELF_APPROVAL_NOT_ALLOWED`);
+- time cannot be logged for a future date (`400 FUTURE_ENTRY`);
+- entries auto-attach to (and lazily create) the weekly timesheet for their
+  `entry_date`; weeks start on **Monday** and `week_start` inputs are normalised
+  to Monday;
+- monthly views are an aggregation of weekly timesheets/entries (there is no
+  monthly table);
+- `time:read:any` is required to read another user's records; without it,
+  `user_id` must match the caller (`403 TIME_ACCESS_DENIED`).
+
+Timer and entry shapes:
+
+```json
+{
+  "id": 7, "userId": 5, "userName": "Dev One",
+  "taskId": 12, "taskTitle": "Ship v2", "projectId": 3, "projectName": "Analytics",
+  "timesheetId": 4, "entryDate": "2026-11-02",
+  "startedAt": "2026-11-02T09:30:00.000Z", "endedAt": "2026-11-02T11:00:00.000Z",
+  "minutes": 90, "hours": 1.5, "description": "API work", "billable": true,
+  "status": "draft", "running": false,
+  "approvedBy": null, "approvedByName": null, "approvedAt": null,
+  "createdAt": "…", "updatedAt": "…"
+}
+```
+
+`GET /timer` returns the running entry (with `running: true`, `minutes: null`)
+or `null`.
+
+```json
+{
+  "id": 4, "userId": 5, "userName": "Dev One",
+  "weekStart": "2026-10-26", "weekEnd": "2026-11-01",
+  "status": "submitted", "submittedAt": "…",
+  "reviewedBy": null, "reviewedByName": null, "reviewedAt": null,
+  "reviewComment": null, "entryCount": 2, "totalMinutes": 780, "totalHours": 13,
+  "entries": [ /* present on GET /timesheets/:id */ ]
+}
+```
+
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| GET | `/time/timer` | authenticated | caller's running entry or `null` |
+| POST | `/time/timer/start` | `time:track:own` | `{ task_id?, project_id?, description?, billable? }`; `409 TIMER_ALREADY_RUNNING` |
+| POST | `/time/timer/stop` | `time:track:own` | closes the timer, computes whole minutes and attaches the entry to its weekly sheet; `404 NO_RUNNING_TIMER` |
+| GET | `/time/entries` | authenticated | `page`, `limit` (max 100), `from`, `to`, `user_id`, `task_id`, `project_id`, `status`, `billable`; `user_id` defaults to the caller; own scope unless `time:read:any` |
+| POST | `/time/entries` | `time:track:own` | `{ entry_date?, minutes, task_id?, project_id?, description?, billable? }`; `minutes` 1–1440; task/project access is re-checked |
+| GET | `/time/entries/:id` | owner or `time:read:any` | `403 ENTRY_ACCESS_DENIED` |
+| PUT | `/time/entries/:id` | owner + `time:track:own` | `{ minutes?, task_id?, project_id?, description?, billable? }`; date and owner are immutable; locked sheet → `409 TIMESHEET_LOCKED` |
+| DELETE | `/time/entries/:id` | owner + `time:track:own` | locked sheet → `409 TIMESHEET_LOCKED` |
+| GET | `/time/timesheets` | authenticated | `page`, `limit`, `user_id`, `status`, `week_start`, `month` (`YYYY-MM`), `from`, `to`; total hours are summed from entries; `meta.month` echoes the aggregation month |
+| POST | `/time/timesheets` | `time:track:own` | `{ week_start? }`; idempotent per user/week — `201` when created, `200` with `meta.created: false` when it already exists |
+| GET | `/time/timesheets/:id` | owner or `time:read:any` | includes `entries` |
+| POST | `/time/timesheets/:id/submit` | owner + `time:track:own` | `draft`/`rejected` → `submitted`; `400 EMPTY_TIMESHEET`, `400 RUNNING_TIMER` |
+| POST | `/time/timesheets/:id/approve` | `time:approve` | `{ comment? }`; `submitted` → `approved`; self-approval → `403`; other states → `409 INVALID_TIMESHEET_STATE` |
+| POST | `/time/timesheets/:id/reject` | `time:approve` | `{ comment? }`; `submitted` → `rejected`, unlocking corrections and resubmission |
+| GET | `/time/workload` | authenticated | `week_start?`, `department_id?`, `team_id?`, `project_id?`, `user_id?`; managers may filter/see everyone with `time:read:any`; employees are restricted to themselves |
+| GET | `/time/reports/estimated-vs-actual` | authenticated | `from?`, `to?`, `user_id?`; managers default to everyone, employees to self; per-user estimate/actual/variance/completion |
+| GET | `/time/reports/utilization` | authenticated | `from?`, `to?`, `user_id?`; capacity for the range = weekly capacity × weeks in range; actual and estimated utilisation |
+| GET | `/time/reports/by-project` | authenticated | `from?`, `to?`, `user_id?`, `project_id?`; hours, entries, people and share per project |
+| GET | `/time/reports/by-task` | authenticated | `from?`, `to?`, `user_id?`, `project_id?`; hours versus task estimate |
+| GET | `/time/reports/weekly-trends` | authenticated | `weeks?` (1–52, default 12), `user_id?`; per-week actual/estimated/capacity/utilization |
+
+Workload response (per user):
+
+```json
+{
+  "weekStart": "2026-11-02", "weekEnd": "2026-11-08",
+  "summary": {
+    "users": 9, "capacityHours": 360, "estimatedHours": 79.53,
+    "actualHours": 0, "overloadedUsers": 1
+  },
+  "users": [{
+    "userId": 5, "name": "Dev One", "role": "employee",
+    "departmentName": "Engineering", "teamName": "Platform",
+    "assignedTasks": 5, "pendingTasks": 2, "overdueTasks": 0,
+    "highPriorityTasks": 4, "estimatedHours": 47.98,
+    "capacityHours": 40, "availableHours": -7.98,
+    "utilizationPercent": 120, "overloaded": true, "overByHours": 7.98,
+    "week": [{ "date": "2026-11-02", "weekday": "Mon", "weekend": false,
+               "estimatedHours": 9.6, "actualHours": 0 }],
+    "tasks": [{ "id": 12, "title": "Ship v2", "priority": "high",
+                "status": "inprogress", "dueDate": "2026-11-04",
+                "estimatedHours": 16, "allocatedHours": 6.4,
+                "projectName": "Analytics", "overdue": false }]
+  }]
+}
+```
+
+Workload calculation: each open assigned task with an estimate is spread over
+the **working days** in `[start_date || week_start, due_date || week_end]`
+(weekends excluded). The part that overlaps the selected Monday–Sunday week is
+allocated to that week and split evenly across its working days. Estimated hours
+are compared with the user's `capacity_hours_per_week` (default 40);
+`overloaded` means estimated > capacity.
+
+Errors specific to this module: `TIMER_ALREADY_RUNNING` 409,
+`NO_RUNNING_TIMER` 404, `TIMESHEET_LOCKED` 409, `EMPTY_TIMESHEET` 400,
+`RUNNING_TIMER` 400, `SELF_APPROVAL_NOT_ALLOWED` 403,
+`INVALID_TIMESHEET_STATE` 409, `TIME_ACCESS_DENIED` / `ENTRY_ACCESS_DENIED` /
+`TASK_ACCESS_DENIED` / `PROJECT_ACCESS_DENIED` 403, `FUTURE_ENTRY` /
+`INVALID_PROJECT` / `PROJECT_MISMATCH` 400, and zod validation failures 422.
+
+---
+
+
 ## Notifications
 
 | Method | Path | Notes |

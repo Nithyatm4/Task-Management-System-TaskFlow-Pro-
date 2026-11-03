@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Time Reports – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/time.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+const sessionUser = getUser();
+const canReadAny = hasPermission('time:read:any');
+
+renderLayout('Time Reports', 'Estimated versus actual time, utilisation and weekly trends', 'time-reports');
+
+const state = {
+  from: addDays(todayStr(), -29),
+  to: todayStr(),
+  projectId: '',
+  userId: '',
+  weeks: 12,
+  projects: [],
+  users: [],
+  data: { estimate: null, utilization: null, projects: null, tasks: null, trends: null },
+};
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+function pad(n) { return String(n).padStart(2, '0'); }
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function parseDay(value) { return new Date(`${value}T00:00:00`); }
+function addDays(value, amount) {
+  const d = parseDay(value); d.setDate(d.getDate() + amount);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function formatDay(value) {
+  if (!value) return '—';
+  return parseDay(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+function shortDay(value) {
+  return parseDay(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+function hoursLabel(value) {
+  const number = Number(value || 0);
+  return `${number % 1 === 0 ? number : number.toFixed(2)} h`;
+}
+function utilClass(percent) {
+  return percent > 100 ? 'over' : percent >= 85 ? 'warn' : '';
+}
+function statusBadge(status) {
+  const map = {
+    backlog: ['badge-todo', 'Backlog'], todo: ['badge-todo', 'To Do'],
+    inprogress: ['badge-inprogress', 'In Progress'], in_review: ['badge-inprogress', 'In Review'],
+    blocked: ['badge-high', 'Blocked'], completed: ['badge-done', 'Completed'],
+    done: ['badge-done', 'Completed'], cancelled: ['badge-low', 'Cancelled'],
+  };
+  const item = map[status] || ['badge-todo', status || '—'];
+  return `<span class="badge ${item[0]}">${esc(item[1])}</span>`;
+}
+
+async function init() {
+  document.getElementById('page-content').innerHTML = `
+    <div class="card" style="margin-bottom:20px">
+      <div class="card-body">
+        <div class="time-toolbar">
+          <div class="form-group"><label>From</label><input type="date" id="fromInput" value="${state.from}" /></div>
+          <div class="form-group"><label>To</label><input type="date" id="toInput" value="${state.to}" /></div>
+          <div class="form-group"><label>Project</label><select id="projectSelect"><option value="">All projects</option></select></div>
+          ${canReadAny ? `<div class="form-group"><label>Employee</label><select id="userSelect"><option value="">All employees</option></select></div>` : ''}
+          <button class="btn btn-primary" onclick="applyFilters()">${icon('filter', 14)} Apply</button>
+          <div style="margin-left:auto;display:flex;gap:8px">
+            <button class="btn btn-sm btn-secondary" onclick="loadReferenceData().then(loadReports)">${icon('refresh-cw', 14)}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stats-grid" id="summaryStats"></div>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="estimate" onclick="showTab('estimate')">Estimated vs actual</button>
+      <button class="tab-btn" data-tab="utilization" onclick="showTab('utilization')">Utilisation</button>
+      <button class="tab-btn" data-tab="projects" onclick="showTab('projects')">By project</button>
+      <button class="tab-btn" data-tab="tasks" onclick="showTab('tasks')">By task</button>
+      <button class="tab-btn" data-tab="trends" onclick="showTab('trends')">Weekly trends</button>
+    </div>
+
+    <div class="tab-panel" id="panel-estimate">
+      <div class="card"><div class="card-header"><h4>Estimated versus actual hours</h4>
+        <button class="btn btn-sm btn-secondary" onclick="exportEstimate()">${icon('download', 13)} CSV</button></div>
+        <div class="card-body"><div class="table-wrapper" id="estimateTable"></div></div></div>
+    </div>
+
+    <div class="tab-panel" id="panel-utilization" hidden>
+      <div class="card"><div class="card-header"><h4>Employee utilisation</h4>
+        <button class="btn btn-sm btn-secondary" onclick="exportUtilization()">${icon('download', 13)} CSV</button></div>
+        <div class="card-body"><div class="table-wrapper" id="utilizationTable"></div></div></div>
+    </div>
+
+    <div class="tab-panel" id="panel-projects" hidden>
+      <div class="card"><div class="card-header"><h4>Time spent per project</h4>
+        <button class="btn btn-sm btn-secondary" onclick="exportProjects()">${icon('download', 13)} CSV</button></div>
+        <div class="card-body"><div class="table-wrapper" id="projectTable"></div></div></div>
+    </div>
+
+    <div class="tab-panel" id="panel-tasks" hidden>
+      <div class="card"><div class="card-header"><h4>Time spent per task</h4>
+        <button class="btn btn-sm btn-secondary" onclick="exportTasks()">${icon('download', 13)} CSV</button></div>
+        <div class="card-body"><div class="table-wrapper" id="taskTable"></div></div></div>
+    </div>
+
+    <div class="tab-panel" id="panel-trends" hidden>
+      <div class="card"><div class="card-header"><h4>Weekly hours and utilisation</h4>
+        <div class="report-actions">
+          <select id="weeksSelect" onchange="onWeeksChange()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px">
+            <option value="4">Last 4 weeks</option>
+            <option value="8">Last 8 weeks</option>
+            <option value="12" selected>Last 12 weeks</option>
+            <option value="26">Last 26 weeks</option>
+          </select>
+          <button class="btn btn-sm btn-secondary" onclick="exportTrends()">${icon('download', 13)} CSV</button>
+        </div></div>
+        <div class="card-body">
+          <div class="trend-chart" id="trendChart"></div>
+          <div class="table-wrapper" id="trendTable" style="margin-top:20px"></div>
+        </div></div>
+    </div>`;
+
+  await loadReferenceData();
+  await loadReports();
+}
+
+async function loadReferenceData() {
+  const [projects, users] = await Promise.all([
+    apiV1.get('/projects?limit=100').catch(() => []),
+    canReadAny ? apiV1.get('/users?limit=100').catch(() => []) : Promise.resolve([]),
+  ]);
+  state.projects = Array.isArray(projects) ? projects : [];
+  state.users = Array.isArray(users) ? users : [];
+
+  document.getElementById('projectSelect').innerHTML = '<option value="">All projects</option>'
+    + state.projects.map((project) => `<option value="${project.id}" ${String(state.projectId) === String(project.id) ? 'selected' : ''}>${esc(project.name)}</option>`).join('');
+  if (canReadAny) {
+    document.getElementById('userSelect').innerHTML = '<option value="">All employees</option>'
+      + state.users.map((user) => `<option value="${user.id}" ${String(state.userId) === String(user.id) ? 'selected' : ''}>${esc(user.name)}</option>`).join('');
+  }
+}
+
+function applyFilters() {
+  const from = document.getElementById('fromInput').value;
+  const to = document.getElementById('toInput').value;
+  if (!from || !to) return alert('Choose both dates.');
+  if (from > to) return alert('The start date must be before the end date.');
+  state.from = from;
+  state.to = to;
+  state.projectId = document.getElementById('projectSelect').value;
+  if (canReadAny) state.userId = document.getElementById('userSelect').value;
+  loadReports();
+}
+
+function onWeeksChange() {
+  state.weeks = Number(document.getElementById('weeksSelect').value);
+  loadReports();
+}
+
+async function loadReports() {
+  const range = `from=${state.from}&to=${state.to}`;
+  const userParam = state.userId ? `&user_id=${state.userId}` : '';
+  const projectParam = state.projectId ? `&project_id=${state.projectId}` : '';
+
+  document.getElementById('summaryStats').innerHTML = '<div class="empty-inline">Loading reports…</div>';
+  try {
+    const [estimate, utilization, projects, tasks, trends] = await Promise.all([
+      apiV1.get(`/time/reports/estimated-vs-actual?${range}${userParam}`),
+      apiV1.get(`/time/reports/utilization?${range}${userParam}`),
+      apiV1.get(`/time/reports/by-project?${range}${userParam}${projectParam}`),
+      apiV1.get(`/time/reports/by-task?${range}${userParam}${projectParam}`),
+      apiV1.get(`/time/reports/weekly-trends?weeks=${state.weeks}${userParam}`),
+    ]);
+    state.data = { estimate, utilization, projects, tasks, trends };
+    renderAll();
+  } catch (error) {
+    document.getElementById('summaryStats').innerHTML = '';
+    document.getElementById('estimateTable').innerHTML = `<div class="empty-inline">${esc(error.message)}</div>`;
+  }
+}
+
+function renderAll() {
+  const { estimate, utilization, projects, tasks, trends } = state.data;
+
+  document.getElementById('summaryStats').innerHTML = `
+    <div class="time-stat"><div class="ts-icon">${icon('activity', 20)}</div>
+      <div><div class="ts-label">Estimated hours</div><div class="ts-value">${hoursLabel(estimate.totals.estimatedHours)}</div>
+      <div class="ts-hint">Tasks due in range</div></div></div>
+    <div class="time-stat"><div class="ts-icon" style="background:rgba(22,163,74,.1);color:#16a34a">${icon('clock', 20)}</div>
+      <div><div class="ts-label">Actual hours</div><div class="ts-value">${hoursLabel(estimate.totals.actualHours)}</div>
+      <div class="ts-hint">Logged in range</div></div></div>
+    <div class="time-stat"><div class="ts-icon" style="background:rgba(243,156,18,.12);color:#d68910">${icon('gauge', 20)}</div>
+      <div><div class="ts-label">Variance</div><div class="ts-value">${hoursLabel(estimate.totals.varianceHours)}</div>
+      <div class="ts-hint">Estimate minus actual</div></div></div>
+    <div class="time-stat"><div class="ts-icon">${icon('bar-chart', 20)}</div>
+      <div><div class="ts-label">Actual utilisation</div><div class="ts-value">${Number(utilization.totals.utilizationPercent || 0).toFixed(0)}%</div>
+      <div class="ts-hint">${hoursLabel(utilization.totals.capacityHours)} capacity</div></div></div>
+    <div class="time-stat"><div class="ts-icon" style="background:rgba(220,38,38,.1);color:#dc2626">${icon('alert-circle', 20)}</div>
+      <div><div class="ts-label">Overloaded</div><div class="ts-value">${utilization.totals.overloadedUsers || 0}</div>
+      <div class="ts-hint">Above estimated capacity</div></div></div>`;
+
+  renderEstimate();
+  renderUtilization();
+  renderProjects();
+  renderTasks();
+  renderTrends();
+}
+
+function renderEstimate() {
+  const rows = state.data.estimate.rows || [];
+  const host = document.getElementById('estimateTable');
+  if (!rows.length) { host.innerHTML = '<div class="empty-inline">No estimated or logged time in this range.</div>'; return; }
+  host.innerHTML = `<table><thead><tr>
+    <th>Employee</th><th>Estimated</th><th>Actual</th><th>Variance</th><th>Completion</th><th>Status</th>
+  </tr></thead><tbody>${rows.map((row) => {
+    const percent = Number(row.completionPercent || 0);
+    return `<tr>
+      <td><div class="user-cell"><div class="avatar-sm">${esc((row.name || '?').charAt(0).toUpperCase())}</div>
+        <div><div class="user-cell-name">${esc(row.name)}</div>
+        <div class="user-cell-email">${esc(row.departmentName || roleLabel(row.role))}</div></div></div></td>
+      <td>${hoursLabel(row.estimatedHours)}</td>
+      <td class="hours-strong">${hoursLabel(row.actualHours)}</td>
+      <td style="color:${row.varianceHours < 0 ? '#c0392b' : 'var(--dark)'}">${hoursLabel(row.varianceHours)}</td>
+      <td><div class="util-text">${row.completionPercent == null ? '—' : percent.toFixed(0) + '%'}</div>
+        <div class="util-bar ${utilClass(percent)}"><span style="width:${Math.min(100, percent)}%"></span></div></td>
+      <td>${row.completionPercent == null ? '<span class="text-muted">No estimate</span>'
+        : percent > 110 ? '<span class="badge badge-high">Over estimate</span>'
+        : percent >= 90 ? '<span class="badge badge-done">On track</span>'
+        : '<span class="badge badge-todo">In progress</span>'}</td>
+    </tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+function renderUtilization() {
+  const rows = state.data.utilization.rows || [];
+  const host = document.getElementById('utilizationTable');
+  if (!rows.length) { host.innerHTML = '<div class="empty-inline">No employees in scope.</div>'; return; }
+  host.innerHTML = `<table><thead><tr>
+    <th>Employee</th><th>Capacity</th><th>Actual</th><th>Estimated</th><th>Actual utilisation</th><th>Estimated utilisation</th><th>Status</th>
+  </tr></thead><tbody>${rows.map((row) => {
+    const actual = Number(row.actualUtilizationPercent || 0);
+    const estimated = Number(row.estimatedUtilizationPercent || 0);
+    return `<tr>
+      <td><div class="user-cell"><div class="avatar-sm">${esc((row.name || '?').charAt(0).toUpperCase())}</div>
+        <div><div class="user-cell-name">${esc(row.name)}</div><div class="user-cell-email">${esc(roleLabel(row.role))}</div></div></div></td>
+      <td>${hoursLabel(row.capacityHours)}</td>
+      <td class="hours-strong">${hoursLabel(row.actualHours)}</td>
+      <td>${hoursLabel(row.estimatedHours)}</td>
+      <td><div class="util-text">${actual.toFixed(1)}%</div>
+        <div class="util-bar ${utilClass(actual)}"><span style="width:${Math.min(100, actual)}%"></span></div></td>
+      <td><div class="util-text">${estimated.toFixed(1)}%</div>
+        <div class="util-bar ${utilClass(estimated)}"><span style="width:${Math.min(100, estimated)}%"></span></div></td>
+      <td>${row.overloaded ? '<span class="badge badge-high">Overloaded</span>'
+        : estimated >= 85 ? '<span class="badge badge-medium">Near capacity</span>'
+        : '<span class="badge badge-done">Available</span>'}</td>
+    </tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+function renderProjects() {
+  const rows = state.data.projects.rows || [];
+  const host = document.getElementById('projectTable');
+  if (!rows.length) { host.innerHTML = '<div class="empty-inline">No time logged in this range.</div>'; return; }
+  host.innerHTML = `<table><thead><tr>
+    <th>Project</th><th>Hours</th><th>Entries</th><th>People</th><th>Share</th>
+  </tr></thead><tbody>${rows.map((row) => `<tr>
+    <td style="font-weight:600">${esc(row.projectName)}</td>
+    <td class="hours-strong">${hoursLabel(row.hours)}</td>
+    <td>${row.entryCount}</td>
+    <td>${row.userCount}</td>
+    <td><div class="util-text">${Number(row.sharePercent).toFixed(1)}%</div>
+      <div class="util-bar"><span style="width:${Math.min(100, row.sharePercent)}%"></span></div></td>
+  </tr>`).join('')}</tbody></table>`;
+}
+
+function renderTasks() {
+  const rows = state.data.tasks.rows || [];
+  const host = document.getElementById('taskTable');
+  if (!rows.length) { host.innerHTML = '<div class="empty-inline">No time logged in this range.</div>'; return; }
+  host.innerHTML = `<table><thead><tr>
+    <th>Task</th><th>Project</th><th>Status</th><th>Hours</th><th>Estimate</th><th>Variance</th><th>Entries</th>
+  </tr></thead><tbody>${rows.map((row) => `<tr>
+    <td style="font-weight:600">${esc(row.taskTitle)}</td>
+    <td>${esc(row.projectName || '—')}</td>
+    <td>${row.taskStatus ? statusBadge(row.taskStatus) : '<span class="text-muted">—</span>'}</td>
+    <td class="hours-strong">${hoursLabel(row.hours)}</td>
+    <td>${row.estimatedHours == null ? '—' : hoursLabel(row.estimatedHours)}</td>
+    <td style="color:${row.varianceHours != null && row.varianceHours < 0 ? '#c0392b' : 'var(--dark)'}">${row.varianceHours == null ? '—' : hoursLabel(row.varianceHours)}</td>
+    <td>${row.entryCount}</td>
+  </tr>`).join('')}</tbody></table>`;
+}
+
+function renderTrends() {
+  const weeks = state.data.trends.weeks || [];
+  const chart = document.getElementById('trendChart');
+  const table = document.getElementById('trendTable');
+  if (!weeks.length) {
+    chart.innerHTML = '<div class="empty-inline">No weekly data.</div>';
+    table.innerHTML = '';
+    return;
+  }
+
+  const max = Math.max(1, ...weeks.map((week) => Math.max(week.actualHours, week.capacityHours)));
+  chart.innerHTML = weeks.map((week) => {
+    const height = Math.max(3, Math.round((week.actualHours / max) * 150));
+    const over = week.actualHours > week.capacityHours;
+    return `<div class="trend-col">
+      <div class="trend-value">${hoursLabel(week.actualHours)}</div>
+      <div class="trend-bar ${over ? 'over' : ''}" style="height:${height}px" title="Capacity ${hoursLabel(week.capacityHours)}"></div>
+      <div class="trend-label">${shortDay(week.weekStart)}</div>
+    </div>`;
+  }).join('');
+
+  table.innerHTML = `<table><thead><tr>
+    <th>Week</th><th>Actual</th><th>Estimated</th><th>Capacity</th><th>Utilisation</th><th>Status</th>
+  </tr></thead><tbody>${weeks.map((week) => `<tr>
+    <td>${formatDay(week.weekStart)} – ${formatDay(week.weekEnd)}</td>
+    <td class="hours-strong">${hoursLabel(week.actualHours)}</td>
+    <td>${hoursLabel(week.estimatedHours)}</td>
+    <td>${hoursLabel(week.capacityHours)}</td>
+    <td><div class="util-text">${Number(week.utilizationPercent).toFixed(1)}%</div>
+      <div class="util-bar ${utilClass(week.utilizationPercent)}"><span style="width:${Math.min(100, week.utilizationPercent)}%"></span></div></td>
+    <td>${week.actualHours > week.capacityHours ? '<span class="badge badge-high">Over</span>'
+      : week.utilizationPercent >= 85 ? '<span class="badge badge-medium">Near capacity</span>'
+      : '<span class="badge badge-done">Within capacity</span>'}</td>
+  </tr>`).join('')}</tbody></table>`;
+}
+
+function showTab(name) {
+  document.querySelectorAll('.tab-btn').forEach((button) => {
+    button.classList.toggle('active', button.dataset.tab === name);
+  });
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.hidden = panel.id !== `panel-${name}`;
+  });
+}
+
+function csvValue(value) {
+  const text = String(value == null ? '' : value);
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function downloadCsv(filename, headers, rows) {
+  const content = [headers, ...rows].map((row) => row.map(csvValue).join(',')).join('\r\n');
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+function exportEstimate() {
+  const rows = state.data.estimate?.rows || [];
+  downloadCsv(`estimated-vs-actual-${state.from}-${state.to}.csv`,
+    ['Employee', 'Role', 'Estimated hours', 'Actual hours', 'Variance', 'Completion %'],
+    rows.map((row) => [row.name, row.role, row.estimatedHours, row.actualHours, row.varianceHours, row.completionPercent]));
+}
+function exportUtilization() {
+  const rows = state.data.utilization?.rows || [];
+  downloadCsv(`utilisation-${state.from}-${state.to}.csv`,
+    ['Employee', 'Capacity', 'Actual', 'Estimated', 'Actual utilisation %', 'Estimated utilisation %'],
+    rows.map((row) => [row.name, row.capacityHours, row.actualHours, row.estimatedHours, row.actualUtilizationPercent, row.estimatedUtilizationPercent]));
+}
+function exportProjects() {
+  const rows = state.data.projects?.rows || [];
+  downloadCsv(`time-by-project-${state.from}-${state.to}.csv`,
+    ['Project', 'Hours', 'Entries', 'People', 'Share %'],
+    rows.map((row) => [row.projectName, row.hours, row.entryCount, row.userCount, row.sharePercent]));
+}
+function exportTasks() {
+  const rows = state.data.tasks?.rows || [];
+  downloadCsv(`time-by-task-${state.from}-${state.to}.csv`,
+    ['Task', 'Project', 'Status', 'Hours', 'Estimate', 'Variance', 'Entries'],
+    rows.map((row) => [row.taskTitle, row.projectName, row.taskStatus, row.hours, row.estimatedHours, row.varianceHours, row.entryCount]));
+}
+function exportTrends() {
+  const rows = state.data.trends?.weeks || [];
+  downloadCsv(`weekly-trends-${state.weeks}w.csv`,
+    ['Week start', 'Week end', 'Actual hours', 'Estimated hours', 'Capacity', 'Utilisation %'],
+    rows.map((row) => [row.weekStart, row.weekEnd, row.actualHours, row.estimatedHours, row.capacityHours, row.utilizationPercent]));
+}
+
+init();
+</script>
+</body>
+</html>

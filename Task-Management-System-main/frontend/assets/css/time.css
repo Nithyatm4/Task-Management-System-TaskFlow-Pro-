@@ -1,0 +1,150 @@
+/* ============================================================
+   TaskFlow Pro — Phase 6 time tracking & workload UI
+   Extends style.css; no design-system changes.
+   ============================================================ */
+
+/* Flex children default to min-width:auto, so a wide data table can push the
+   whole shell past the viewport. Tables scroll inside .table-wrapper instead. */
+.app-layout .main-content { min-width: 0; }
+
+.time-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-bottom: 18px;
+}
+.time-toolbar .form-group { margin-bottom: 0; }
+.time-toolbar .form-group label { font-size: 12px; }
+
+.week-nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.week-nav input[type="date"],
+.week-nav input[type="month"] {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 14px;
+  background: #fff;
+}
+.week-label { font-weight: 700; color: var(--dark); font-size: 14px; white-space: nowrap; }
+
+.seg-control { display: inline-flex; background: var(--light-gray); border-radius: 8px; padding: 3px; }
+.seg-control button {
+  border: 0; background: transparent; padding: 7px 14px; border-radius: 6px;
+  font-size: 13px; font-weight: 600; color: var(--gray); cursor: pointer;
+}
+.seg-control button.active { background: #fff; color: var(--primary); box-shadow: 0 1px 3px rgba(15, 23, 42, .12); }
+
+.time-stat {
+  background: #fff; border: 1px solid var(--border); border-radius: 12px;
+  padding: 16px 18px; display: flex; align-items: center; gap: 14px;
+}
+.time-stat .ts-icon {
+  width: 40px; height: 40px; border-radius: 10px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(46, 117, 182, .1); color: var(--primary);
+}
+.time-stat .ts-label { font-size: 12px; color: var(--gray); font-weight: 600; text-transform: uppercase; letter-spacing: .3px; }
+.time-stat .ts-value { font-size: 22px; font-weight: 800; color: var(--dark); line-height: 1.2; }
+.time-stat .ts-hint { font-size: 12px; color: var(--gray); }
+
+.timer-panel {
+  border: 1px solid var(--border); border-radius: 12px; padding: 18px;
+  background: linear-gradient(135deg, #f8fbff 0%, #ffffff 60%);
+  display: grid; grid-template-columns: auto minmax(220px, 1fr) auto;
+  gap: 18px; align-items: center;
+  margin-bottom: 20px;
+}
+.timer-panel .btn { width: auto; }
+.timer-panel.running { border-color: #86efac; background: linear-gradient(135deg, #f0fdf4 0%, #ffffff 65%); }
+.timer-clock {
+  font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums;
+  color: var(--dark); min-width: 116px;
+}
+.timer-panel.running .timer-clock { color: #15803d; }
+.timer-fields { display: flex; gap: 10px; flex-wrap: wrap; }
+.timer-fields input, .timer-fields select {
+  padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+  font-size: 14px; background: #fff; min-width: 160px; flex: 1;
+}
+
+/* Global `.btn-primary` is 100% wide for auth/modal forms; keep data-page
+   actions compact. Pages that load time.css only use this scope. */
+.time-toolbar .btn-primary,
+.card .btn-primary,
+.card .btn,
+#approvalsTable .btn { width: auto; }
+
+.util-bar {
+  height: 8px; background: #eef2f7; border-radius: 99px; overflow: hidden;
+  min-width: 110px;
+}
+.util-bar > span { display: block; height: 100%; background: #16a34a; border-radius: 99px; }
+.util-bar.warn > span { background: #f59e0b; }
+.util-bar.over > span { background: #dc2626; }
+.util-text { font-size: 12px; font-weight: 700; color: var(--dark); white-space: nowrap; }
+
+.week-strip {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px;
+}
+.week-day {
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+  background: #f8fafc; text-align: center;
+}
+.week-day.weekend { opacity: .55; }
+.week-day .wd-label { font-size: 10px; color: var(--gray); font-weight: 700; text-transform: uppercase; }
+.week-day .wd-value { font-size: 13px; font-weight: 800; color: var(--dark); }
+.week-day .wd-sub { font-size: 10px; color: var(--gray); }
+
+.overload-banner {
+  display: flex; gap: 12px; align-items: flex-start;
+  background: #fef2f2; border: 1px solid #fecaca; color: #991b1b;
+  border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; font-size: 14px;
+}
+.overload-banner strong { font-weight: 800; }
+
+.workload-row { cursor: pointer; }
+.workload-row:hover { background: #f8fafc; }
+.workload-detail-row > td { background: #fbfdff; padding: 16px 18px; }
+.workload-detail-grid { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 2fr); gap: 20px; }
+@media (max-width: 900px) { .workload-detail-grid { grid-template-columns: 1fr; } }
+
+.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+.status-dot.ok { background: #16a34a; }
+.status-dot.warn { background: #f59e0b; }
+.status-dot.over { background: #dc2626; }
+
+.tabs {
+  display: flex; gap: 4px; border-bottom: 1px solid var(--border);
+  margin-bottom: 20px; overflow-x: auto;
+}
+.tab-btn {
+  border: 0; background: transparent; padding: 10px 16px; cursor: pointer;
+  font-size: 14px; font-weight: 600; color: var(--gray);
+  border-bottom: 2px solid transparent; white-space: nowrap;
+}
+.tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); }
+.tab-panel[hidden] { display: none; }
+
+.trend-chart { display: flex; align-items: flex-end; gap: 10px; height: 180px; padding: 8px 0 0; }
+.trend-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; min-width: 34px; }
+.trend-col .trend-bar {
+  width: 100%; max-width: 42px; background: #93c5fd; border-radius: 5px 5px 0 0;
+  min-height: 3px; position: relative;
+}
+.trend-col .trend-bar.over { background: #fca5a5; }
+.trend-col .trend-value { font-size: 11px; font-weight: 700; color: var(--dark); }
+.trend-col .trend-label { font-size: 10px; color: var(--gray); white-space: nowrap; }
+
+.report-actions { margin-left: auto; display: flex; gap: 8px; }
+#approvalsTable td:nth-child(2) { white-space: nowrap; }
+.approval-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.empty-inline { color: var(--gray); font-size: 14px; padding: 18px 0; text-align: center; }
+.text-muted { color: var(--gray); }
+.hours-strong { font-weight: 800; color: var(--dark); }
+
+@media (max-width: 720px) {
+  .timer-panel { grid-template-columns: 1fr; align-items: stretch; }
+  .timer-clock { font-size: 26px; }
+  .week-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

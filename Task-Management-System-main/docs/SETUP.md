@@ -160,6 +160,23 @@ Expected output:
 * Recurring tasks (`FREQ=DAILY|WEEKLY|MONTHLY[;INTERVAL=n]`) spawn their next
   occurrence automatically on completion. No external scheduler is needed.
 
+### Time tracking and workload (Phase 6)
+
+* `/pages/timesheets.html` is the employee workspace: week/month toggle, a live
+  timer, manual entry modal, per-week entries with edit/delete while the sheet
+  is draft or rejected, submission, and a manager queue for approve/reject.
+* `/pages/workload.html` shows assigned/pending/overdue/high-priority counts,
+  estimated vs available hours, a per-day week strip, task breakdown and an
+  overload banner. Managers can filter by department/team; employees see only
+  themselves.
+* `/pages/time-reports.html` provides estimated vs actual, utilisation, time by
+  project, time by task and weekly trends, with CSV export and date/project/
+  employee filters.
+* Capacity is `users.capacity_hours_per_week` (default 40) and is edited per
+  user in User Management. Workload spreads task estimates across working days
+  and warns when the selected week exceeds capacity; no schema change was
+  needed because Phase 2 already created the time tables.
+
 Open <http://localhost:5000> and sign in with the seeded account.
 
 If the schema is missing the process exits with:

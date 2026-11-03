@@ -34,6 +34,11 @@ It began as a student DBMS project and was rebuilt in phases:
    blocking, authorised waivers), reusable task templates applied atomically,
    recurring tasks that spawn their next occurrence, and a seven-column Kanban
    board with drag-and-drop, filters and overdue/subtask indicators.
+7. **Phase 6** — employee workload and time tracking: start/stop timers,
+   manual entries, weekly and monthly timesheets with submit/approve/reject,
+   configurable per-user capacity, working-day workload allocation with
+   overload warnings, and five workforce reports (estimated vs actual,
+   utilisation, project, task and weekly trends).
 
 The original MySQL target has been replaced by **SQLite** so the system runs with
 no database server, no credentials and no setup beyond `npm install`. The reasoning
@@ -72,7 +77,12 @@ and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
   next occurrence on completion (Phase 5)
 * Departments (hierarchical, with managers and member assignment) and teams
   with leaders
-* Time tracking: manual entries, running timers, weekly timesheets
+* Time tracking: start/stop timers (one per user), manual entries with
+  task/project attribution, weekly timesheets with submit → approve/reject and
+  immutable submitted/approved states, monthly aggregation, per-user capacity
+  and working-day workload distribution with overload warnings (Phase 6)
+* Workforce reports: estimated versus actual hours, employee utilisation, time
+  per project/task and weekly trends, all exportable to CSV in the UI (Phase 6)
 * Comments (with threaded replies) and file attachments
 * In-app notifications with deduplication and per-user preferences
 * Governance tables: task history, append-only hash-chained audit log, approval workflow,
@@ -141,7 +151,7 @@ Task-Management-System-main/
 │   ├── server.js            bootstrap, fail-fast, graceful shutdown
 │   ├── app.js               Express assembly
 │   ├── config/              env validation, SQLite handle, logger
-│   ├── modules/             auth, users, departments, projects, tasks, teams, notifications, health
+│   ├── modules/             auth, users, departments, projects, tasks, time, teams, notifications, health
 │   ├── middleware/          auth, authorization, validation, errors, uploads
 │   ├── services/            audit, notifications, email, storage
 │   ├── jobs/                deadline reminders

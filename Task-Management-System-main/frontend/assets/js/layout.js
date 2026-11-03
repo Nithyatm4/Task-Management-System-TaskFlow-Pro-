@@ -12,6 +12,7 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
   const canManageUsers = hasPermission('user:read:any');
   const canSeeDepartments = hasPermission('department:read');
   const canSeeProjects = hasPermission('project:read:own');
+  const canSeeTime = hasPermission('time:read:own') || hasPermission('time:read:any');
 
   const collaborationLinks = `
     <div class="nav-section-title">Collaboration</div>
@@ -22,6 +23,18 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
     <div class="nav-item ${activePage === 'teams' ? 'active' : ''}" onclick="navigate('teams')">
       <span class="nav-icon">${icon('building-2', 17)}</span><span class="nav-label">Teams</span>
     </div>`;
+
+  const timeLinks = canSeeTime ? `
+    <div class="nav-section-title">Time</div>
+    <div class="nav-item ${activePage === 'timesheets' ? 'active' : ''}" onclick="navigate('timesheets')">
+      <span class="nav-icon">${icon('clock', 17)}</span><span class="nav-label">My Timesheets</span>
+    </div>
+    <div class="nav-item ${activePage === 'workload' ? 'active' : ''}" onclick="navigate('workload')">
+      <span class="nav-icon">${icon('gauge', 17)}</span><span class="nav-label">Workload</span>
+    </div>
+    <div class="nav-item ${activePage === 'time-reports' ? 'active' : ''}" onclick="navigate('time-reports')">
+      <span class="nav-icon">${icon('bar-chart', 17)}</span><span class="nav-label">Time Reports</span>
+    </div>` : '';
 
   const adminLinks = `
     ${canSeeDepartments || canManageUsers ? '<div class="nav-section-title">Admin</div>' : ''}
@@ -67,6 +80,7 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
           <span class="nav-icon">${icon('activity', 17)}</span><span class="nav-label">Activity Log</span>
         </div>
         ${collaborationLinks}
+        ${timeLinks}
         ${adminLinks}
         <div class="nav-section-title">Account</div>
         <div class="nav-item ${activePage === 'profile' ? 'active' : ''}" onclick="navigate('profile')">
@@ -134,6 +148,9 @@ function navigate(page) {
     kanban:     '/pages/kanban.html',
     activity:   '/pages/activity.html',
     projects:   '/pages/projects.html',
+    timesheets: '/pages/timesheets.html',
+    workload:   '/pages/workload.html',
+    'time-reports': '/pages/time-reports.html',
     users:      '/pages/users.html',
     departments:'/pages/departments.html',
     teams:      '/pages/teams.html',
