@@ -150,6 +150,34 @@ router.post(
   controller.addComment
 );
 
+// ── approvals ───────────────────────────────────────────────────────────────
+router.get(
+  '/:id/approvals',
+  validate({ params: schema.idParam }),
+  requireTaskAccess('read'),
+  controller.listApprovals
+);
+router.post(
+  '/:id/approvals',
+  validate({ params: schema.idParam, body: schema.approvalCreate }),
+  requireTaskAccess('update'),
+  controller.requestApproval
+);
+router.post(
+  '/:id/approvals/:approvalId/approve',
+  requirePermission('task:approve'),
+  validate({ params: schema.approvalParam, body: schema.approvalDecision }),
+  requireTaskAccess('read'),
+  controller.approveApproval
+);
+router.post(
+  '/:id/approvals/:approvalId/reject',
+  requirePermission('task:approve'),
+  validate({ params: schema.approvalParam, body: schema.approvalDecision }),
+  requireTaskAccess('read'),
+  controller.rejectApproval
+);
+
 router.post(
   '/:id/attachments',
   validate({ params: schema.idParam }),

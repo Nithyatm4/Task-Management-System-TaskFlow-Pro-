@@ -26,6 +26,14 @@ function buildRouter() {
   router.get('/', validate({ query: schema.listQuery }), controller.list);
   router.get('/unread-count', controller.unreadCount);
 
+  // Static preference paths must be registered before `/:id`.
+  router.get('/preferences', controller.getPreferences);
+  router.put(
+    '/preferences',
+    validate({ body: schema.preferencesBody }),
+    controller.updatePreferences
+  );
+
   // Express 5 removed `router.all`-free duplicate paths ambiguity; registering
   // both verbs keeps clients that used PUT (the original controller documented
   // PUT) and clients that use PATCH working.
@@ -33,6 +41,7 @@ function buildRouter() {
   router.put('/read-all', controller.markAllRead);
   router.patch('/:id/read', validate({ params: schema.idParam }), controller.markRead);
   router.put('/:id/read', validate({ params: schema.idParam }), controller.markRead);
+  router.delete('/:id', validate({ params: schema.idParam }), controller.remove);
 
   return router;
 }

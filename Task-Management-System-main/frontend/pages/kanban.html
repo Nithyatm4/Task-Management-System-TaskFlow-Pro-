@@ -227,6 +227,11 @@ function viewTask(event, id) {
   window.location.href = `/pages/task-detail.html?id=${id}`;
 }
 
+window.addEventListener('tf:task-changed', function (event) {
+  if (event.detail && Number(event.detail.actorId) === Number(getUser()?.id)) return;
+  loadKanban();
+});
+
 loadKanban();
 </script>
 </body>

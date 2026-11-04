@@ -50,6 +50,8 @@ Then edit `.env`:
 | `PORT` | no | default `5000` |
 | `SEED_ADMIN_PASSWORD` | for seeding | ≥ 8 chars |
 | `SEED_DEMO_PASSWORD` | for demo seeding | ≥ 8 chars; local development only |
+| `EMAIL_ENABLED` | no | default `false`. When `false`, notifications are in-app only and every e-mail send is a logged no-op |
+| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_SECURE`, `EMAIL_USER`, `EMAIL_PASS`, `EMAIL_FROM` | for e-mail | required only when `EMAIL_ENABLED=true` (`EMAIL_HOST` is mandatory); the transport is verified at startup and failures never break a request |
 
 The app **refuses to start** if a required variable is missing, and it tells you
 which ones in one block. This is deliberate: the original build started happily
@@ -67,7 +69,7 @@ Creates the database **file** if it does not exist, applies every migration
 (`001`–`006`), and records it in a `schema_migrations` ledger. Safe to re-run and
 safe on an existing file.
 
-The result is 28 tables, 5 reporting views and 20 triggers.
+The result is 29 tables, 5 reporting views and 20 triggers.
 
 ## 4. Seed
 
@@ -108,9 +110,10 @@ Expected output:
   listening     http://localhost:5000  (port 5000)
   database      SQLite 3.51.2  ·  taskflow.sqlite
   file          …\Task-Management-System-main\data\taskflow.sqlite
-  schema        28 tables  ·  6 ms
+  schema        29 tables  ·  6 ms
   uploads       …\Task-Management-System-main\uploads
   e-mail        disabled (in-app notifications only)
+  realtime      Socket.IO /socket.io
   jobs          0 8 * * * (Asia/Kolkata)
 
   API           http://localhost:5000/api/v1
@@ -122,7 +125,7 @@ Expected output:
 * Every sign-in creates a row in `user_sessions`; `GET /api/v1/auth/sessions`
   lists the caller's devices and each can be revoked, on the Profile page.
 * "Forgot password" issues a **one-time** hashed token (60-minute TTL) and
-  e-mails the reset link if SMTP is configured (`SMTP_*` in `.env`); the token
+  e-mails the reset link if SMTP is configured (`EMAIL_*` in `.env`); the token
   itself is deliberately never logged or returned, so without e-mail delivery a
   reset must be performed by an administrator via "Reset password".
 * "Reset password" on a user card generates a single-use temporary password;
@@ -176,6 +179,26 @@ Expected output:
   user in User Management. Workload spreads task estimates across working days
   and warns when the selected week exceeds capacity; no schema change was
   needed because Phase 2 already created the time tables.
+
+### Notifications and collaboration (Phase 7)
+
+* `/pages/notifications.html` is the notification centre: history with unread /
+  type filters, mark-read / mark-all / delete, live stats and a per-event
+  in-app / e-mail preference grid.
+* The bell in the top bar shows the unread count; clicking a notification opens
+  the related task. Toasts appear bottom-right for live events.
+* Task detail supports one-level comment replies and `@email` mentions. A
+  mention only notifies users who can already read the task.
+* The Approvals card on task detail lets the assignee request approval (with an
+  optional note and a nominated approver) and lets the nominated approver
+  approve or reject with an optional decision comment. The default approver is
+  the project manager, then the task creator, then an active system admin.
+* Tasks, Kanban and project pages refresh automatically on `task:updated`,
+  `comment:new` and `project:updated` socket events — no polling or manual
+  reload needed.
+* `EMAIL_ENABLED=false` keeps everything in-app; enabling SMTP adds e-mail for
+  assignments, deadline reminders, mentions, approvals and important project
+  updates, with retry/backoff and deduplication.
 
 Open <http://localhost:5000> and sign in with the seeded account.
 

@@ -369,6 +369,11 @@ async function restoreProject(id) {
   } catch (e) { alert(e.message); }
 }
 
+window.addEventListener('tf:project-changed', function (event) {
+  if (event.detail && Number(event.detail.actorId) === Number(getUser()?.id)) return;
+  Promise.all([loadStats(), loadProjects()]).catch(function () {});
+});
+
 init();
 </script>
 </body>

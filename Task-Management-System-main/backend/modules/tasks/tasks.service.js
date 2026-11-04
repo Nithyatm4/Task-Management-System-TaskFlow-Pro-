@@ -17,6 +17,7 @@ const db = require('../../config/database');
 const logger = require('../../config/logger');
 const audit = require('../../services/audit.service');
 const notifications = require('../../services/notification.service');
+const realtime = require('../../services/realtime.service');
 const permissionService = require('../../services/permission.service');
 const usersRepository = require('../users/users.repository');
 const repository = require('./tasks.repository');
@@ -110,6 +111,24 @@ function toLegacyTask(row) {
     subtask_done: Number(row.subtask_done || 0),
     attachment_count: Number(row.attachment_count || 0),
     comment_count: Number(row.comment_count || 0),
+  };
+}
+
+function toApproval(row) {
+  return {
+    id: Number(row.id),
+    entityType: row.entity_type,
+    entityId: Number(row.entity_id),
+    requestedBy: Number(row.requested_by),
+    requestedByName: row.requested_by_name ?? null,
+    approverId: row.approver_id === null ? null : Number(row.approver_id),
+    approverName: row.approver_name ?? null,
+    status: row.status,
+    requestNote: row.request_note ?? null,
+    decisionNote: row.decision_note ?? null,
+    decidedAt: row.decided_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -212,16 +231,18 @@ async function getTaskDetail(taskId) {
   const row = await repository.findById(taskId);
   if (!row) throw ApiError.notFound('Task', 'TASK_NOT_FOUND');
 
-  const [comments, attachments, activity, subtasks, dependencies, dependents] = await Promise.all([
-    repository.listComments(taskId),
-    repository.listAttachments(taskId),
-    audit.list({ taskId, limit: 50 }),
-    repository.listSubtasks(taskId),
-    repository.listDependencies(taskId),
-    repository.listDependents(taskId),
-  ]);
+  const [comments, attachments, activity, subtasks, dependencies, dependents, approvals] =
+    await Promise.all([
+      repository.listComments(taskId),
+      repository.listAttachments(taskId),
+      audit.list({ taskId, limit: 50 }),
+      repository.listSubtasks(taskId),
+      repository.listDependencies(taskId),
+      repository.listDependents(taskId),
+      repository.listApprovals(taskId),
+    ]);
 
-  return { row, comments, attachments, activity, subtasks, dependencies, dependents };
+  return { row, comments, attachments, activity, subtasks, dependencies, dependents, approvals };
 }
 
 async function getSubtasks(taskId) {
@@ -354,6 +375,11 @@ async function applyStatusChange(taskId, requestedStatus, actor, options = {}) {
   });
 
   await notifications.notifyStatusChange({ task: updated, actor });
+  realtime.emitTask(updated, 'task:updated', {
+    action: 'status_changed',
+    status: toStatus,
+    actorId: actor.id,
+  });
 
   if (overridden.length) {
     await audit.record({
@@ -420,7 +446,10 @@ async function createTask(input, actor) {
     assignedTo: fields.assigned_to ?? null,
     parentTaskId: fields.parent_task_id ?? null,
   });
-  return repository.findById(taskId);
+
+  const created = await repository.findById(taskId);
+  realtime.emitTask(created, 'task:created', { action: 'created', actorId: actor.id });
+  return created;
 }
 
 async function updateTask(taskId, changes, actor) {
@@ -492,6 +521,19 @@ async function updateTask(taskId, changes, actor) {
     });
   }
 
+  if (
+    patch.due_date !== undefined &&
+    String(before.due_date ?? '') !== String(updated.due_date ?? '')
+  ) {
+    await notifications.notifyDeadlineChanged({
+      task: updated,
+      actor,
+      oldDue: before.due_date,
+      newDue: updated.due_date,
+    });
+  }
+
+  realtime.emitTask(updated, 'task:updated', { action: 'updated', actorId: actor.id });
   return repository.findById(taskId);
 }
 
@@ -517,25 +559,244 @@ async function deleteTask(taskId, actor) {
     description: `Task "${existing.title}" was deleted`,
   });
 
+  realtime.emitTask(existing, 'task:deleted', { action: 'deleted', actorId: actor.id });
   return { id: taskId, deleted: true };
 }
 
-async function addComment(taskId, text, actor) {
+async function addComment(taskId, text, actor, parentCommentId = null) {
   const task = await repository.findRaw(taskId);
   if (!task) throw ApiError.notFound('Task', 'TASK_NOT_FOUND');
 
-  const commentId = await repository.addComment({ taskId, userId: actor.id, text });
+  let parent = null;
+  if (parentCommentId !== null && parentCommentId !== undefined) {
+    parent = await repository.findComment(parentCommentId);
+    if (!parent || Number(parent.task_id) !== Number(taskId)) {
+      throw ApiError.notFound('Comment', 'COMMENT_NOT_FOUND');
+    }
+    if (parent.parent_comment_id) {
+      throw ApiError.badRequest(
+        'Replies are limited to one level',
+        undefined,
+        'REPLY_DEPTH_EXCEEDED'
+      );
+    }
+  }
+
+  const commentId = await repository.addComment({
+    taskId,
+    userId: actor.id,
+    text,
+    parentCommentId: parent ? parent.id : null,
+  });
 
   await audit.record({
     userId: actor.id,
     taskId,
     action: audit.ACTIONS.COMMENTED,
-    description: `Comment added by ${actor.name}`,
+    description: parent
+      ? `Reply added by ${actor.name}`
+      : `Comment added by ${actor.name}`,
   });
 
-  await notifications.notifyComment({ task, actor, commentText: text });
+  const mentioned = await notifications.notifyMentions({
+    task,
+    actor,
+    commentText: text,
+    commentId,
+  });
 
-  return { id: commentId, taskId };
+  await notifications.notifyComment({
+    task,
+    actor,
+    commentText: text,
+    commentId,
+    parentAuthorId: parent ? Number(parent.user_id) : null,
+    excludeUserIds: mentioned,
+  });
+
+  realtime.emitTask(task, 'comment:new', {
+    action: 'comment',
+    commentId,
+    parentCommentId: parent ? Number(parent.id) : null,
+    actorId: actor.id,
+  });
+
+  return {
+    id: commentId,
+    taskId,
+    parentCommentId: parent ? Number(parent.id) : null,
+  };
+}
+
+async function resolveApprover(task, requestedBy, approverId) {
+  let candidate = null;
+
+  if (approverId !== null && approverId !== undefined) {
+    candidate = await usersRepository.findById(approverId);
+  } else if (task.project_id) {
+    const project = await db.queryOne(
+      'SELECT manager_id FROM projects WHERE id = ? LIMIT 1',
+      [task.project_id]
+    );
+    if (project && project.manager_id) {
+      candidate = await usersRepository.findById(project.manager_id);
+    }
+  }
+
+  if (!candidate && task.created_by) {
+    candidate = await usersRepository.findById(task.created_by);
+  }
+
+  if (!candidate) {
+    candidate = await db.queryOne(
+      `SELECT id, name, email, role, is_active
+         FROM users
+        WHERE is_active = 1
+          AND role IN ('system_admin', 'admin')
+          AND id <> ?
+        ORDER BY id ASC
+        LIMIT 1`,
+      [requestedBy.id]
+    );
+  }
+
+  if (!candidate || !Number(candidate.is_active)) {
+    throw ApiError.badRequest(
+      'No active approver is available; provide approver_id',
+      undefined,
+      'APPROVER_REQUIRED'
+    );
+  }
+
+  if (Number(candidate.id) === Number(requestedBy.id)) {
+    throw ApiError.badRequest(
+      'You cannot request approval from yourself',
+      undefined,
+      'SELF_APPROVAL_NOT_ALLOWED'
+    );
+  }
+
+  if (!(await permissionService.check(candidate, 'task:approve'))) {
+    throw ApiError.badRequest(
+      'The selected approver does not have task:approve permission',
+      undefined,
+      'APPROVER_NOT_AUTHORIZED'
+    );
+  }
+
+  return candidate;
+}
+
+async function listTaskApprovals(taskId) {
+  const task = await repository.findRaw(taskId);
+  if (!task) throw ApiError.notFound('Task', 'TASK_NOT_FOUND');
+  const rows = await repository.listApprovals(taskId);
+  return rows.map(toApproval);
+}
+
+async function requestTaskApproval(taskId, input, actor) {
+  const task = await repository.findRaw(taskId);
+  if (!task) throw ApiError.notFound('Task', 'TASK_NOT_FOUND');
+
+  const pending = await repository.findPendingApproval(taskId);
+  if (pending) {
+    throw ApiError.conflict(
+      'This task already has a pending approval request',
+      'APPROVAL_PENDING'
+    );
+  }
+
+  const approver = await resolveApprover(task, actor, input.approver_id);
+  const approvalId = await repository.createApproval({
+    taskId,
+    requestedBy: actor.id,
+    approverId: approver.id,
+    note: input.request_note ?? null,
+  });
+
+  const approval = await repository.findApproval(taskId, approvalId);
+  await notifications.notifyApprovalRequest({
+    task,
+    requester: actor,
+    approver,
+    note: input.request_note ?? null,
+    approvalId,
+  });
+
+  await audit.record({
+    userId: actor.id,
+    taskId,
+    action: audit.ACTIONS.APPROVAL_REQUESTED,
+    description: `Approval requested from ${approver.name}`,
+  });
+
+  realtime.emitTask(task, 'task:updated', {
+    action: 'approval_requested',
+    approvalId: Number(approvalId),
+    actorId: actor.id,
+  });
+
+  return toApproval(approval);
+}
+
+async function decideTaskApproval(taskId, approvalId, decision, note, actor) {
+  const task = await repository.findRaw(taskId);
+  if (!task) throw ApiError.notFound('Task', 'TASK_NOT_FOUND');
+
+  const approval = await repository.findApproval(taskId, approvalId);
+  if (!approval) throw ApiError.notFound('Approval', 'APPROVAL_NOT_FOUND');
+  if (approval.status !== 'pending') {
+    throw ApiError.conflict(
+      'This approval has already been decided',
+      'INVALID_APPROVAL_STATE'
+    );
+  }
+  if (Number(approval.approver_id) !== Number(actor.id)) {
+    throw ApiError.forbidden(
+      'Only the nominated approver can decide this request',
+      'NOT_APPROVER'
+    );
+  }
+
+  const status = decision === 'approve' ? 'approved' : 'rejected';
+  const changed = await repository.decideApproval({
+    approvalId,
+    status,
+    decisionNote: note ?? null,
+  });
+  if (!changed) {
+    throw ApiError.conflict('This approval has already been decided', 'INVALID_APPROVAL_STATE');
+  }
+
+  const requester = await usersRepository.findById(approval.requested_by);
+  if (requester) {
+    await notifications.notifyApprovalResult({
+      task,
+      requester,
+      approver: actor,
+      approved: status === 'approved',
+      note: note ?? null,
+      approvalId,
+    });
+  }
+
+  await audit.record({
+    userId: actor.id,
+    taskId,
+    action: status === 'approved'
+      ? audit.ACTIONS.APPROVAL_APPROVED
+      : audit.ACTIONS.APPROVAL_REJECTED,
+    description: `Approval ${status} for ${approval.requested_by_name || 'requester'}`,
+  });
+
+  realtime.emitTask(task, 'task:updated', {
+    action: 'approval_decided',
+    approvalId: Number(approvalId),
+    status,
+    actorId: actor.id,
+  });
+
+  return toApproval(await repository.findApproval(taskId, approvalId));
 }
 
 async function addAttachment(taskId, savedFile, actor) {
@@ -1023,6 +1284,7 @@ module.exports = {
   toLegacyTask,
   toDependency,
   toDependent,
+  toApproval,
   toTemplate,
   toTemplateItem,
   listTasks,
@@ -1037,6 +1299,9 @@ module.exports = {
   changeStatus,
   deleteTask,
   addComment,
+  listTaskApprovals,
+  requestTaskApproval,
+  decideTaskApproval,
   addAttachment,
   deleteAttachment,
   createSubtask,

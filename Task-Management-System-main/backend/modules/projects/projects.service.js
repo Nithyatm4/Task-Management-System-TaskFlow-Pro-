@@ -20,7 +20,9 @@ const ApiError = require('../../utils/ApiError');
 const logger = require('../../config/logger');
 const audit = require('../../services/audit.service');
 const auditTrail = require('../../services/audit-trail.service');
+const notifications = require('../../services/notification.service');
 const permissionService = require('../../services/permission.service');
+const realtime = require('../../services/realtime.service');
 const repository = require('./projects.repository');
 
 const STATUSES = ['planning', 'active', 'on_hold', 'completed', 'cancelled'];
@@ -312,6 +314,45 @@ async function updateProject(id, fields, caller, req) {
       description: `Project "${row.name}" status changed from ${row.status} to ${fields.status}`,
     });
   }
+
+  const changes = [];
+  if (fields.status !== undefined && fields.status !== row.status) {
+    changes.push(`status ${row.status} → ${fields.status}`);
+  }
+  if (fields.manager_id !== undefined && Number(fields.manager_id) !== Number(row.manager_id)) {
+    changes.push('project manager changed');
+  }
+  if (fields.name !== undefined && fields.name !== row.name) {
+    changes.push('name changed');
+  }
+  if (fields.end_date !== undefined && fields.end_date !== row.end_date) {
+    changes.push(`end date ${row.end_date || 'none'} → ${fields.end_date || 'none'}`);
+  }
+
+  if (changes.length) {
+    const summary = changes.join('; ');
+    const updated = await repository.findById(id);
+    const members = await repository.listMembers(id);
+    const recipients = members.map((member) => ({
+      id: Number(member.user_id),
+      name: member.name,
+      email: member.email,
+    }));
+    await notifications.notifyProjectUpdate({
+      project: updated,
+      actor: caller,
+      recipients,
+      summary,
+      emailImportant: true,
+    });
+    realtime.emitToProject(id, 'project:updated', {
+      projectId: Number(id),
+      action: 'updated',
+      changes,
+      actorId: Number(caller.id),
+    });
+  }
+
   return repository.findById(id);
 }
 
@@ -389,7 +430,26 @@ async function addMember(id, body, caller, req) {
     req,
   });
 
-  return repository.findMember(id, Number(body.user_id));
+  const member = await repository.findMember(id, Number(body.user_id));
+  await notifications.notifyProjectUpdate({
+    project: row,
+    actor: caller,
+    recipients: [{ id: member.user_id, name: member.name, email: member.email }],
+    summary: `you were added as ${projectRole}`,
+    emailImportant: true,
+  });
+  realtime.emitToProject(id, 'project:updated', {
+    projectId: Number(id),
+    action: 'member_added',
+    userId: Number(body.user_id),
+    actorId: Number(caller.id),
+  });
+  realtime.emitToUser(Number(body.user_id), 'project:updated', {
+    projectId: Number(id),
+    action: 'added',
+  });
+
+  return member;
 }
 
 async function removeMember(id, userId, caller, req) {
@@ -416,6 +476,24 @@ async function removeMember(id, userId, caller, req) {
     entityId: Number(id),
     oldValues: { user_id: Number(userId), project_role: member.project_role },
     req,
+  });
+
+  await notifications.notifyProjectUpdate({
+    project: row,
+    actor: caller,
+    recipients: [{ id: member.user_id, name: member.name, email: member.email }],
+    summary: 'you were removed from the project',
+    emailImportant: true,
+  });
+  realtime.emitToProject(id, 'project:updated', {
+    projectId: Number(id),
+    action: 'member_removed',
+    userId: Number(userId),
+    actorId: Number(caller.id),
+  });
+  realtime.emitToUser(Number(userId), 'project:updated', {
+    projectId: Number(id),
+    action: 'removed',
   });
 
   return { projectId: Number(id), userId: Number(userId), removed: true };

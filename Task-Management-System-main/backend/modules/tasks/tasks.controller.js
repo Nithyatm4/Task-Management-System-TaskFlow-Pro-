@@ -28,7 +28,7 @@ const stats = asyncHandler(async (req, res) => {
 });
 
 const getOne = asyncHandler(async (req, res) => {
-  const { row, comments, attachments, activity, subtasks, dependencies, dependents } =
+  const { row, comments, attachments, activity, subtasks, dependencies, dependents, approvals } =
     await service.getTaskDetail(req.params.id);
 
   const completedSubtasks = subtasks.filter((subtask) =>
@@ -44,6 +44,11 @@ const getOne = asyncHandler(async (req, res) => {
         text: comment.comment_text,
         author: comment.author,
         authorAvatar: comment.author_avatar ?? null,
+        parentCommentId: comment.parent_comment_id === null
+          ? null
+          : Number(comment.parent_comment_id),
+        parentAuthor: comment.parent_author ?? null,
+        editedAt: comment.edited_at ?? null,
         createdAt: comment.created_at,
       })),
       attachments: attachments.map((attachment) => ({
@@ -70,6 +75,7 @@ const getOne = asyncHandler(async (req, res) => {
       },
       dependencies: dependencies.map(service.toDependency),
       dependents: dependents.map(service.toDependent),
+      approvals: approvals.map(service.toApproval),
     },
     // Legacy: raw rows, exactly as frontend/pages/task-detail.html reads them.
     legacy: {
@@ -80,6 +86,7 @@ const getOne = asyncHandler(async (req, res) => {
       subtasks: subtasks.map(service.toLegacyTask),
       dependencies,
       dependents,
+      approvals,
     },
   });
 });
@@ -130,11 +137,47 @@ const remove = asyncHandler(async (req, res) => {
 });
 
 const addComment = asyncHandler(async (req, res) => {
-  const result = await service.addComment(req.params.id, req.body.comment_text, req.user);
+  const result = await service.addComment(
+    req.params.id,
+    req.body.comment_text,
+    req.user,
+    req.body.parent_comment_id ?? null
+  );
 
   return created(req, res, {
     data: result,
-    legacy: { message: 'Comment added' },
+    legacy: { message: 'Comment added', commentId: result.id },
+  });
+});
+
+// ── approvals ───────────────────────────────────────────────────────────────
+
+const listApprovals = asyncHandler(async (req, res) => {
+  const approvals = await service.listTaskApprovals(req.params.id);
+  return send(req, res, { data: approvals, legacy: approvals });
+});
+
+const requestApproval = asyncHandler(async (req, res) => {
+  const approval = await service.requestTaskApproval(req.params.id, req.body, req.user);
+
+  return created(req, res, {
+    data: approval,
+    legacy: { message: 'Approval requested', approvalId: approval.id },
+  });
+});
+
+const decideApproval = (decision) => asyncHandler(async (req, res) => {
+  const approval = await service.decideTaskApproval(
+    req.params.id,
+    req.params.approvalId,
+    decision,
+    req.body.decision_note ?? null,
+    req.user
+  );
+
+  return send(req, res, {
+    data: approval,
+    legacy: { message: decision === 'approve' ? 'Approval accepted' : 'Approval rejected' },
   });
 });
 
@@ -323,6 +366,9 @@ const activityLogs = asyncHandler(async (req, res) => {
   });
 });
 
+const approveApproval = decideApproval('approve');
+const rejectApproval = decideApproval('reject');
+
 module.exports = {
   list,
   stats,
@@ -332,6 +378,10 @@ module.exports = {
   updateStatus,
   remove,
   addComment,
+  listApprovals,
+  requestApproval,
+  approveApproval,
+  rejectApproval,
   uploadAttachment,
   deleteAttachment,
   listSubtasks,

@@ -296,6 +296,17 @@ module.exports = {
       .trim()
       .min(1, 'Comment cannot be empty')
       .max(5000, 'Comment must be at most 5000 characters'),
+    parent_comment_id: nullableId.optional(),
+  }),
+  approvalParam: idParam.extend({
+    approvalId: z.coerce.number().int().positive('A numeric approval id is required'),
+  }),
+  approvalCreate: z.object({
+    approver_id: nullableId.optional(),
+    request_note: nullableText(1000, 'Note must be at most 1000 characters').optional(),
+  }),
+  approvalDecision: z.object({
+    decision_note: nullableText(1000, 'Note must be at most 1000 characters').optional(),
   }),
   listQuery,
   activityQuery,

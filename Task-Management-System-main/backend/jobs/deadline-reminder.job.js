@@ -35,7 +35,7 @@ async function run() {
               CASE WHEN t.due_date = date('now') THEN 'today' ELSE 'tomorrow' END AS due_label
          FROM tasks t
          JOIN users u ON t.assigned_to = u.id
-        WHERE t.status <> 'done'
+        WHERE t.status NOT IN ('done', 'completed', 'cancelled')
           AND u.is_active = 1
           AND (t.due_date = date('now') OR t.due_date = date('now','+1 day'))`
     );
@@ -59,9 +59,13 @@ async function run() {
       if (result.created) inApp += 1;
 
       // E-mail is throttled to one per user/task/day as well: only send when the
-      // in-app row was newly created, or when e-mail is enabled and nothing was
-      // recorded yet today.
-      if (result.created && task.email) {
+      // in-app row was newly created, so a retry cannot send a second message.
+      const emailWanted =
+        result.created &&
+        task.email &&
+        (await notifications.isEnabled(task.assigned_to, 'email', notifications.TYPES.DEADLINE));
+
+      if (emailWanted) {
         const sent = await emailService.sendDeadlineEmail({
           to: task.email,
           userName: task.assignee_name,

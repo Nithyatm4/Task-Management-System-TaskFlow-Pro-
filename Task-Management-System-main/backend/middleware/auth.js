@@ -176,6 +176,7 @@ function expiresAtFor(token) {
 module.exports = {
   authenticate,
   optionalAuthenticate,
+  resolveRequestUser,
   signAccessToken,
   expiresAtFor,
   loadActiveUser,

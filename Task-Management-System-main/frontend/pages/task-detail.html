@@ -38,6 +38,7 @@ const STATUS_LABELS = {
 
 let task = null;
 let assignableUsers = [];
+let replyTo = null;
 const canApprove = hasPermission('task:approve');
 
 function esc(value) {
@@ -46,6 +47,108 @@ function esc(value) {
   ));
 }
 function norm(status) { return status === 'done' ? 'completed' : status; }
+
+function renderComments(comments) {
+  if (!comments.length) {
+    return '<p class="text-muted text-center">No comments yet. Be the first!</p>';
+  }
+
+  const replies = new Map();
+  comments.forEach((comment) => {
+    if (!comment.parentCommentId) return;
+    const list = replies.get(comment.parentCommentId) || [];
+    list.push(comment);
+    replies.set(comment.parentCommentId, list);
+  });
+
+  function commentHtml(comment, isReply) {
+    return `
+      <div class="comment-item" style="${isReply ? 'margin-left:34px;padding-left:12px;border-left:2px solid #e2e8f0' : ''}">
+        <div class="comment-avatar" style="${isReply ? 'width:26px;height:26px;font-size:11px' : ''}">${esc((comment.author || '?').charAt(0).toUpperCase())}</div>
+        <div class="comment-body">
+          <div class="author">${esc(comment.author)}
+            ${isReply && comment.parentAuthor ? `<span class="text-muted" style="font-weight:400;font-size:11px"> · reply to ${esc(comment.parentAuthor)}</span>` : ''}
+          </div>
+          <div class="text">${esc(comment.text)}</div>
+          <div class="time" style="display:flex;align-items:center;gap:9px">
+            <span>${timeAgo(comment.createdAt)}</span>
+            ${comment.editedAt ? '<span>edited</span>' : ''}
+            ${isReply ? '' : `<button class="btn btn-sm btn-secondary" style="padding:2px 7px;font-size:11px" onclick="startReply(${comment.id})">${icon('reply', 10)} Reply</button>`}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  const topLevel = comments.filter((comment) => !comment.parentCommentId);
+  const rendered = topLevel.map((comment) =>
+    commentHtml(comment, false) +
+    (replies.get(comment.id) || []).map((reply) => commentHtml(reply, true)).join('')
+  ).join('');
+
+  return rendered || comments.map((comment) => commentHtml(comment, Boolean(comment.parentCommentId))).join('');
+}
+
+function approvalBadge(status) {
+  const map = {
+    pending: ['badge-medium', 'Pending'],
+    approved: ['badge-done', 'Approved'],
+    rejected: ['badge-high', 'Rejected'],
+  };
+  const entry = map[status] || ['badge-low', status || 'Unknown'];
+  return `<span class="badge ${entry[0]}">${entry[1]}</span>`;
+}
+
+function renderApprovals(t) {
+  const approvals = Array.isArray(t.approvals) ? t.approvals : [];
+  const pending = approvals.find((approval) => approval.status === 'pending');
+  const history = approvals.filter((approval) => approval.status !== 'pending').slice(0, 5);
+  let html = '';
+
+  if (pending) {
+    const canDecide = canApprove && Number(pending.approverId) === Number(user.id);
+    html += `
+      <div style="border:1px solid #fde68a;background:#fffbeb;border-radius:9px;padding:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <strong style="font-size:13px">${icon('shield-check', 13)} Approval requested</strong>
+          ${approvalBadge(pending.status)}
+        </div>
+        <p class="text-muted" style="font-size:12px;margin:7px 0 0">Requested by ${esc(pending.requestedByName || '—')} · approver ${esc(pending.approverName || '—')}</p>
+        ${pending.requestNote ? `<p style="font-size:12px;color:#475569;margin:7px 0 0;white-space:pre-wrap">${esc(pending.requestNote)}</p>` : ''}
+        <p class="text-muted" style="font-size:11px;margin:7px 0 0">${timeAgo(pending.createdAt)}</p>
+        ${canDecide ? `
+          <input type="text" id="approvalDecisionNote" placeholder="Optional decision comment" maxlength="1000" style="width:100%;margin-top:9px" />
+          <div style="display:flex;gap:7px;margin-top:7px">
+            <button class="btn btn-sm btn-primary" onclick="decideApproval(${pending.id}, 'approve')">${icon('check', 11)} Approve</button>
+            <button class="btn btn-sm btn-danger" onclick="decideApproval(${pending.id}, 'reject')">${icon('x', 11)} Reject</button>
+          </div>` : `
+          <p class="text-muted" style="font-size:11px;margin:8px 0 0">Waiting for the nominated approver.</p>`}
+      </div>`;
+  } else if (canEdit()) {
+    html += `
+      <p class="text-muted" style="font-size:12px;margin:0 0 9px">No approval request is pending. The default approver is the project manager, then the task creator.</p>
+      <select id="approvalApprover" style="width:100%;margin-bottom:7px"><option value="">Default approver</option></select>
+      <input type="text" id="approvalNote" placeholder="Optional note for the approver" maxlength="1000" style="width:100%;margin-bottom:7px" />
+      <button class="btn btn-sm btn-primary" onclick="requestApproval()">${icon('shield-check', 12)} Request approval</button>`;
+  } else {
+    html += '<p class="text-muted" style="font-size:12px;margin:0">No approval request is pending.</p>';
+  }
+
+  if (history.length) {
+    html += '<div class="divider"></div><p class="text-muted" style="font-size:10px;font-weight:800;letter-spacing:.06em;margin:0 0 5px">DECISION HISTORY</p>';
+    html += history.map((approval) => `
+      <div style="padding:7px 0;border-bottom:1px solid #f1f5f9">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span style="font-size:12px;font-weight:600">${esc(approval.approverName || 'Approver')}</span>
+          ${approvalBadge(approval.status)}
+        </div>
+        ${approval.decisionNote ? `<p style="font-size:11px;color:#64748b;margin:4px 0 0">${esc(approval.decisionNote)}</p>` : ''}
+        <p class="text-muted" style="font-size:10px;margin:4px 0 0">${timeAgo(approval.decidedAt || approval.createdAt)}</p>
+      </div>`).join('');
+  }
+
+  return html;
+}
+
 function canEdit() {
   if (!task) return false;
   if (hasPermission('task:update:any')) return true;
@@ -164,21 +267,16 @@ function render() {
         <div class="card">
           <div class="card-header"><h4>${icon('message-circle', 15)} Comments (${t.comments.length})</h4></div>
           <div class="card-body">
-            <div class="comment-list">${t.comments.length === 0 ? '<p class="text-muted text-center">No comments yet. Be the first!</p>' :
-              t.comments.map((c) => `
-                <div class="comment-item">
-                  <div class="comment-avatar">${esc((c.author || '?').charAt(0).toUpperCase())}</div>
-                  <div class="comment-body">
-                    <div class="author">${esc(c.author)}</div>
-                    <div class="text">${esc(c.text)}</div>
-                    <div class="time">${timeAgo(c.createdAt)}</div>
-                  </div>
-                </div>`).join('')}
+            <div class="comment-list">${renderComments(t.comments)}</div>
+            <div id="replyContext" style="display:none;align-items:center;gap:8px;margin:10px 0 6px;padding:7px 10px;background:#f1f5f9;border-radius:7px;font-size:12px">
+              <span>${icon('reply', 12)} Replying to <strong id="replyAuthor"></strong></span>
+              <button class="btn btn-sm btn-secondary" style="margin-left:auto;padding:3px 7px" onclick="cancelReply()">Cancel</button>
             </div>
             <div class="comment-input-row">
-              <input type="text" id="commentInput" placeholder="Write a comment…" onkeydown="if(event.key==='Enter')addComment()" />
+              <input type="text" id="commentInput" placeholder="Write a comment… use @email to mention someone" onkeydown="if(event.key==='Enter')addComment()" />
               <button class="btn btn-primary btn-sm" onclick="addComment()">Send</button>
             </div>
+            <p class="text-muted" style="font-size:11px;margin:7px 0 0">${icon('at-sign', 11)} Mention a teammate by their full email address. Replies stay one level deep.</p>
           </div>
         </div>
       </div>
@@ -217,6 +315,13 @@ function render() {
                   <a href="/pages/task-detail.html?id=${d.taskId}" style="color:inherit">${esc(d.taskTitle || ('Task #' + d.taskId))}</a>
                   ${d.waived ? '<span class="badge badge-low">waived</span>' : ''}
                 </div>`).join('')}` : ''}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h4>${icon('shield-check', 15)} Approvals</h4></div>
+          <div class="card-body" style="padding:16px 20px">
+            ${renderApprovals(t)}
           </div>
         </div>
 
@@ -274,6 +379,15 @@ async function populatePickers() {
     assignableUsers.forEach((u) => {
       subAssignee.innerHTML += `<option value="${u.id}">${esc(u.name)}</option>`;
     });
+  }
+
+  const approvalApprover = document.getElementById('approvalApprover');
+  if (approvalApprover) {
+    assignableUsers
+      .filter((candidate) => Number(candidate.id) !== Number(user.id))
+      .forEach((candidate) => {
+        approvalApprover.innerHTML += `<option value="${candidate.id}">${esc(candidate.name)}</option>`;
+      });
   }
 
   const depPicker = document.getElementById('depPicker');
@@ -358,16 +472,67 @@ async function waiveDependency(dependencyId) {
   } catch (e) { alert(e.message); }
 }
 
+function startReply(commentId) {
+  const comment = task && task.comments.find((entry) => Number(entry.id) === Number(commentId));
+  if (!comment) return;
+  replyTo = { id: comment.id, author: comment.author };
+  document.getElementById('replyContext').style.display = 'flex';
+  document.getElementById('replyAuthor').textContent = comment.author || 'this comment';
+  document.getElementById('commentInput').focus();
+}
+
+function cancelReply() {
+  replyTo = null;
+  const context = document.getElementById('replyContext');
+  if (context) context.style.display = 'none';
+}
+
 async function addComment() {
   const input = document.getElementById('commentInput');
   const text = input.value.trim();
   if (!text) return;
   try {
-    await apiV1.post(`/tasks/${taskId}/comments`, { comment_text: text });
+    await apiV1.post(`/tasks/${taskId}/comments`, {
+      comment_text: text,
+      ...(replyTo ? { parent_comment_id: replyTo.id } : {}),
+    });
     input.value = '';
+    cancelReply();
     await loadTask();
   } catch (e) { alert(e.message); }
 }
+
+async function requestApproval() {
+  const approverSelect = document.getElementById('approvalApprover');
+  const noteInput = document.getElementById('approvalNote');
+  try {
+    await apiV1.post(`/tasks/${taskId}/approvals`, {
+      approver_id: approverSelect && approverSelect.value ? Number(approverSelect.value) : null,
+      request_note: noteInput && noteInput.value.trim() ? noteInput.value.trim() : null,
+    });
+    await loadTask();
+  } catch (e) { alert(e.message); }
+}
+
+async function decideApproval(approvalId, decision) {
+  const noteInput = document.getElementById('approvalDecisionNote');
+  const note = noteInput ? noteInput.value.trim() : '';
+  try {
+    await apiV1.post(`/tasks/${taskId}/approvals/${approvalId}/${decision}`, {
+      decision_note: note || null,
+    });
+    await loadTask();
+  } catch (e) { alert(e.message); }
+}
+
+window.addEventListener('tf:task-changed', (event) => {
+  const changedTaskId = event.detail && event.detail.taskId;
+  if (Number(changedTaskId) !== Number(taskId)) return;
+  if (event.detail && Number(event.detail.actorId) === Number(user.id)) return;
+  const active = document.activeElement;
+  if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return;
+  loadTask();
+});
 
 async function uploadFile(file) {
   if (!file) return;

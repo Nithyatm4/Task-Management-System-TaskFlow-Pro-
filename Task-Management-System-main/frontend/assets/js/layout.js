@@ -83,6 +83,9 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
         ${timeLinks}
         ${adminLinks}
         <div class="nav-section-title">Account</div>
+        <div class="nav-item ${activePage === 'notifications' ? 'active' : ''}" onclick="navigate('notifications')">
+          <span class="nav-icon">${icon('bell', 17)}</span><span class="nav-label">Notifications</span>
+        </div>
         <div class="nav-item ${activePage === 'profile' ? 'active' : ''}" onclick="navigate('profile')">
           <span class="nav-icon">${icon('settings', 17)}</span><span class="nav-label">Profile & Settings</span>
         </div>
@@ -122,7 +125,10 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
                 <div class="notif-skeleton">${icon('clock', 14)} Loading...</div>
               </div>
               <div class="notif-panel-footer">
-                ${icon('refresh-cw', 11)} Refreshes every 30s
+                <span>${icon('refresh-cw', 11)} Live updates</span>
+                <button class="notif-mark-all" onclick="navigate('notifications')">
+                  View all ${icon('arrow-right', 11)}
+                </button>
               </div>
             </div>
           </div>
@@ -154,6 +160,7 @@ function navigate(page) {
     users:      '/pages/users.html',
     departments:'/pages/departments.html',
     teams:      '/pages/teams.html',
+    notifications: '/pages/notifications.html',
     profile:    '/pages/profile.html',
   };
   if (routes[page]) window.location.href = routes[page];
@@ -165,6 +172,12 @@ async function refreshNotifBadge() {
     if (!Array.isArray(notifs)) return;
     _setBadge(notifs.filter(function(n){ return !n.is_read; }).length);
   } catch(_) {}
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
 }
 
 function _setBadge(count) {
@@ -189,21 +202,28 @@ async function loadNotifications() {
     }
 
     var cfgMap = {
-      assigned:  { ico: 'user-check',    color: '#2563eb', label: 'Assignment' },
-      deadline:  { ico: 'clock',         color: '#ea580c', label: 'Deadline'   },
-      updated:   { ico: 'pencil',        color: '#7c3aed', label: 'Updated'    },
-      completed: { ico: 'check-circle',  color: '#16a34a', label: 'Completed'  },
-      comment:   { ico: 'message-circle',color: '#0891b2', label: 'Comment'    },
+      assigned:            { ico: 'user-check',     color: '#2563eb', label: 'Assignment' },
+      reassigned:          { ico: 'user-check',     color: '#2563eb', label: 'Reassigned' },
+      deadline:            { ico: 'clock',          color: '#ea580c', label: 'Deadline' },
+      deadline_approaching:{ ico: 'clock',          color: '#ea580c', label: 'Deadline' },
+      deadline_changed:    { ico: 'calendar',       color: '#d97706', label: 'Deadline changed' },
+      updated:             { ico: 'pencil',         color: '#7c3aed', label: 'Updated' },
+      completed:           { ico: 'check-circle',   color: '#16a34a', label: 'Completed' },
+      comment:             { ico: 'message-circle', color: '#0891b2', label: 'Comment' },
+      mention:             { ico: 'at-sign',        color: '#db2777', label: 'Mention' },
+      approval_request:    { ico: 'clipboard-check',color: '#ca8a04', label: 'Approval requested' },
+      approval_result:     { ico: 'shield-check',   color: '#15803d', label: 'Approval decision' },
+      project_update:      { ico: 'briefcase',      color: '#4f46e5', label: 'Project update' },
     };
 
     list.innerHTML = notifs.slice(0, 15).map(function(n) {
       var c = cfgMap[n.type] || { ico: 'bell', color: '#64748b', label: 'Info' };
       var dot = !n.is_read ? '<div class="notif-dot"></div>' : '';
-      return '<div class="notif-item ' + (n.is_read ? '' : 'unread') + '" onclick="readNotif(' + n.id + ', this)">'
+      return '<div class="notif-item ' + (n.is_read ? '' : 'unread') + '" onclick="readNotif(' + n.id + ', this, ' + (n.task_id || 'null') + ')">'
         + '<div class="notif-item-icon" style="background:' + c.color + '18;color:' + c.color + '">' + icon(c.ico, 15) + '</div>'
         + '<div class="notif-item-body">'
         + '<div class="notif-item-label">' + c.label + '</div>'
-        + '<div class="notif-item-msg">' + n.message + '</div>'
+        + '<div class="notif-item-msg">' + escapeHtml(n.message) + '</div>'
         + '<div class="notif-item-time">' + icon('clock', 10) + ' ' + timeAgo(n.created_at) + '</div>'
         + '</div>' + dot + '</div>';
     }).join('');
@@ -212,12 +232,13 @@ async function loadNotifications() {
   }
 }
 
-async function readNotif(id, el) {
+async function readNotif(id, el, taskId) {
   await api.patch('/users/notifications/' + id + '/read').catch(function(){});
   el.classList.remove('unread');
   var dot = el.querySelector('.notif-dot');
   if (dot) dot.remove();
   refreshNotifBadge();
+  if (taskId) window.location.href = '/pages/task-detail.html?id=' + taskId;
 }
 
 async function markAllRead() {
@@ -286,3 +307,23 @@ function fileIcon(type) {
   if (type.includes('zip'))                            return icon('archive', 20);
   return icon('file', 20);
 }
+
+// Load the Socket.IO client only after a session exists. The server serves the
+// matching client bundle, so no second CDN or version can drift.
+(function loadRealtimeClient() {
+  if (window._tfRealtimeLoaded) return;
+  if (typeof getToken !== 'function' || !getToken()) return;
+  window._tfRealtimeLoaded = true;
+
+  var socketScript = document.createElement('script');
+  socketScript.src = '/socket.io/socket.io.js';
+  socketScript.onload = function () {
+    var client = document.createElement('script');
+    client.src = '/assets/js/realtime.js';
+    document.body.appendChild(client);
+  };
+  socketScript.onerror = function () {
+    window._tfRealtimeLoaded = false;
+  };
+  document.body.appendChild(socketScript);
+})();

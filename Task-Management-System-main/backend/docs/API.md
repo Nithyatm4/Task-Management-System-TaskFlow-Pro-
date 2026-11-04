@@ -1,4 +1,4 @@
-# TaskFlow Pro — API Reference (v1)
+# TaskFlow Pro — API Reference (v1, Phases 1–7)
 
 Base URL: `http://localhost:5000/api/v1`
 
@@ -554,10 +554,21 @@ task.
 ### `POST /tasks/:id/comments` — resource-checked
 
 ```json
-{ "comment_text": "Ready for review" }
+{ "comment_text": "Ready for review", "parent_comment_id": 12 }
 ```
 
-`201 { id, taskId }`. Notifies the assignee and creator (not the author).
+`parent_comment_id` is optional. When supplied it must belong to the same task
+and be a top-level comment — replies are limited to one level
+(`400 REPLY_DEPTH_EXCEEDED`). `201 { id, taskId, parentCommentId }`.
+
+Notification fan-out:
+
+- users named as `@email` in the text receive a `mention` notification (and an
+  e-mail when their preference allows it) — but only if they can already read
+  the task, so mentions cannot leak task ids;
+- otherwise the assignee, the creator and (for a reply) the parent comment's
+  author receive a `comment` notification; the comment author is never notified
+  about their own comment.
 
 ### `POST /tasks/:id/attachments` — resource-checked
 
@@ -780,17 +791,119 @@ Errors specific to this module: `TIMER_ALREADY_RUNNING` 409,
 ---
 
 
-## Notifications
+## Notifications and collaboration (Phase 7)
+
+All paths below are authenticated and every query/row is scoped to the caller;
+there is no admin override that reads another user's notifications.
+
+### History and read state
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/notifications` | `page`, `limit`; `meta.unread` |
-| GET | `/notifications/unread-count` | `{ unread }` — intended for badge polling |
+| GET | `/notifications` | `page`, `limit` (max 100), `offset`, `unreadOnly=true`, `type=<event type>`; returns `{ success, data, meta }` |
+| GET | `/notifications/unread-count` | `{ unread }` — used by the bell badge |
 | PATCH \| PUT | `/notifications/read-all` | `{ updated }` |
-| PATCH \| PUT | `/notifications/:id/read` | `{ id, isRead, changed }` |
+| PATCH \| PUT | `/notifications/:id/read` | `{ id, isRead, changed }`; a foreign id returns `200 { changed: false }` so callers cannot probe |
+| DELETE | `/notifications/:id` | `204`; a foreign id returns `404 NOTIFICATION_NOT_FOUND` |
+
+`type` accepts: `assigned`, `reassigned`, `deadline`, `deadline_changed`,
+`deadline_approaching`, `updated`, `completed`, `comment`, `mention`,
+`approval_request`, `approval_result`, `project_update`.
+
+Notification row shape:
+
+```json
+{
+  "id": 42, "userId": 5, "taskId": 12, "taskTitle": "Ship v2",
+  "entityType": "task", "entityId": 12,
+  "message": "Dana assigned \"Ship v2\" to you.",
+  "type": "assigned", "isRead": false, "readAt": null,
+  "createdAt": "2026-11-03T09:00:00.000Z"
+}
+```
+
+### Preferences
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/notifications/preferences` | `{ preferences: [{ eventType, label, inApp, email }] }` — all 11 event types, missing rows reported as enabled |
+| PUT | `/notifications/preferences` | `{ preferences: [{ event_type, in_app?, email? }] }`; omitted channels are untouched |
+
+`in_app` and `email` are independent per event type, so a user can keep the bell
+quiet but still receive e-mail (or vice versa).
+
+### Approval requests (Phase 7)
+
+Approval requests reuse the Phase 2 `task_approvals` table; no new table was
+added. The default approver is the project's manager, then the task's creator,
+then an active system admin — or an explicit `approver_id` supplied by the
+caller.
+
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| GET | `/tasks/:id/approvals` | resource-checked | `approvals[]` newest first, includes request/decision notes |
+| POST | `/tasks/:id/approvals` | `task:update:*` | `{ approver_id?, request_note? }`; `201` with the pending row. `409 APPROVAL_PENDING` when one is already open, `400 SELF_APPROVAL_NOT_ALLOWED` when the resolved approver is the caller, `400 APPROVER_NOT_AUTHORIZED` when the nominated user lacks `task:approve` |
+| POST | `/tasks/:id/approvals/:approvalId/approve` | `task:approve` | `{ decision_note? }`; only the nominated approver may decide (`403 NOT_APPROVER`), already-decided rows return `409 INVALID_APPROVAL_STATE` |
+| POST | `/tasks/:id/approvals/:approvalId/reject` | `task:approve` | same guards, sets `status = rejected` |
+
+Approval row shape:
+
+```json
+{
+  "id": 3, "entityType": "task", "entityId": 12,
+  "requestedBy": 5, "requestedByName": "Dev One",
+  "approverId": 1, "approverName": "Administrator",
+  "status": "pending", "requestNote": "Please review",
+  "decisionNote": null, "decidedAt": null,
+  "createdAt": "2026-11-03T09:00:00.000Z", "updatedAt": "2026-11-03T09:00:00.000Z"
+}
+```
+
+Side effects: `approval_request` notification to the approver,
+`approval_result` notification to the requester, audit entries
+(`approval_requested` / `approval_approved` / `approval_rejected`) and a
+`task:updated` realtime event with `action: approval_requested` or
+`approval_decided`.
+
+### Legacy notification paths
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/users/notifications/all` | bare array of the caller's 50 most recent notifications |
+| PATCH | `/users/notifications/:id/read` | `{ success: true }` |
+| PATCH | `/users/notifications/read-all` | `{ success: true, message }` |
 
 > The original build shipped a notification router that `server.js` never mounted,
 > so every one of these paths returned the login page with status 200 (BUG-10).
+
+---
+
+## Realtime (Socket.IO)
+
+The server exposes Socket.IO at `/socket.io` (client bundle served from
+`/socket.io/socket.io.js`, so no CDN or version drift). Connections are
+authorised exactly like HTTP requests: a bearer JWT whose `jti` matches a live
+`user_sessions` row and whose user is active. Invalid or missing tokens are
+rejected in the handshake.
+
+Rooms:
+
+- `user:<id>` — every authenticated socket joins its own room;
+- `project:<id>` — joined automatically for every project the user may read
+  (`project:read:any`, or manager/member of that project).
+
+Server → client events:
+
+| Event | Payload | Emitted when |
+|---|---|---|
+| `notification:new` | notification row | a notification is created for the user |
+| `task:created` / `task:updated` / `task:deleted` | `{ taskId, action, actorId, … }` | task lifecycle, assignment, approval request/decision |
+| `comment:new` | `{ taskId, commentId, parentCommentId, actorId }` | a comment or reply is added |
+| `project:updated` | `{ projectId, action, actorId, … }` | project status/manager/dates change or membership changes |
+
+Client → server events: only `ping`, which acks `{ ok: true, userId }`. There is
+deliberately no `join`, `subscribe` or data-read event, so a connected client
+cannot widen its own authorisation or pull arbitrary rows.
 
 ---
 

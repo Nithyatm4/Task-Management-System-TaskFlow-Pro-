@@ -16,13 +16,17 @@ const nodemailer = require('nodemailer');
 const config = require('../config');
 const logger = require('../config/logger');
 
+const MAX_ATTEMPTS = 3;
+const RETRY_BASE_DELAY_MS = 250;
+
 let transporter = null;
+let transportFactory = (options) => nodemailer.createTransport(options);
 
 function getTransporter() {
   if (!config.email.enabled) return null;
   if (transporter) return transporter;
 
-  transporter = nodemailer.createTransport({
+  transporter = transportFactory({
     host: config.email.host,
     port: config.email.port,
     secure: config.email.secure || config.email.port === 465,
@@ -35,6 +39,23 @@ function getTransporter() {
   });
 
   return transporter;
+}
+
+/**
+ * Dependency injection for tests. Production never calls this; the default
+ * factory is Nodemailer's real transport.
+ */
+function setTransportFactory(factory) {
+  transportFactory = typeof factory === 'function'
+    ? factory
+    : (options) => nodemailer.createTransport(options);
+  transporter = null;
+}
+
+function delay(ms) {
+  // Deliberately not unref'd: a retry must be able to finish even when the
+  // process has no other work queued (for example a one-shot job or a test).
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function escapeHtml(value) {
@@ -65,8 +86,14 @@ function layout({ heading, intro, bodyHtml, ctaLabel, ctaUrl }) {
 }
 
 /**
- * Send an e-mail. Never throws — a failed notification must not fail a request.
- * @returns {Promise<boolean>} true when handed to the transport successfully
+ * Send an e-mail with bounded retries. Never throws — a failed notification
+ * must not fail a request.
+ *
+ * Duplicate prevention lives above this layer: every caller passes an event
+ * that has already been deduplicated in `notifications` (or by the daily job),
+ * so a retry here can never create a second notification for one event.
+ *
+ * @returns {Promise<boolean>} true when the transport accepted the message
  */
 async function send({ to, subject, html, text }) {
   if (!config.email.enabled) {
@@ -77,20 +104,44 @@ async function send({ to, subject, html, text }) {
   const client = getTransporter();
   if (!client) return false;
 
-  try {
-    await client.sendMail({
-      from: config.email.from,
-      to,
-      subject,
-      html,
-      text: text || String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
-    });
-    logger.info('email.sent', { to, subject });
-    return true;
-  } catch (error) {
-    logger.error('email.failed', { to, subject, message: error.message, code: error.code });
-    return false;
+  const message = {
+    from: config.email.from,
+    to,
+    subject,
+    html,
+    text: text || String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+  };
+
+  let lastError = null;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      await client.sendMail(message);
+      logger.info('email.sent', { to, subject, attempt });
+      return true;
+    } catch (error) {
+      lastError = error;
+      const willRetry = attempt < MAX_ATTEMPTS;
+      logger.warn('email.attempt_failed', {
+        to,
+        subject,
+        attempt,
+        maxAttempts: MAX_ATTEMPTS,
+        willRetry,
+        message: error.message,
+        code: error.code,
+      });
+      if (willRetry) await delay(RETRY_BASE_DELAY_MS * attempt);
+    }
   }
+
+  logger.error('email.failed', {
+    to,
+    subject,
+    attempts: MAX_ATTEMPTS,
+    message: lastError?.message,
+    code: lastError?.code,
+  });
+  return false;
 }
 
 /** Notify an assignee that a task was assigned or reassigned to them. */
@@ -144,6 +195,115 @@ async function sendDeadlineEmail({ to, userName, task, dueLabel }) {
   });
 }
 
+function taskBlock(task, extra = '') {
+  return `
+    <div style="background:#f8faff;border-left:4px solid #2E75B6;border-radius:6px;padding:14px 16px;margin-bottom:20px">
+      <div style="font-size:15px;font-weight:700;color:#1a1a2e">${escapeHtml(task.title)}</div>
+      <p style="margin:6px 0 0;font-size:13px;color:#555"><strong>Status:</strong> ${escapeHtml(task.status || '—')}</p>
+      ${extra}
+    </div>`;
+}
+
+function taskUrl(task) {
+  return `${config.server.appUrl}/pages/task-detail.html?id=${encodeURIComponent(task.id)}`;
+}
+
+/** Someone mentioned the recipient in a task comment. */
+async function sendMentionEmail({ to, userName, actorName, task, commentText }) {
+  if (!to) return false;
+  const snippet = String(commentText || '').slice(0, 500);
+
+  return send({
+    to,
+    subject: `[TaskFlow Pro] ${actorName} mentioned you in "${task.title}"`,
+    html: layout({
+      heading: `Hi ${userName},`,
+      intro: `${actorName} mentioned you in a comment.`,
+      bodyHtml: `${taskBlock(task)}<p style="margin:0 0 16px;color:#555;font-size:13px;white-space:pre-wrap">${escapeHtml(snippet)}</p>`,
+      ctaLabel: 'Open task',
+      ctaUrl: taskUrl(task),
+    }),
+  });
+}
+
+/** A task was sent for approval. */
+async function sendApprovalRequestEmail({ to, approverName, requesterName, task, note }) {
+  if (!to) return false;
+
+  return send({
+    to,
+    subject: `[TaskFlow Pro] Approval requested: "${task.title}"`,
+    html: layout({
+      heading: `Hi ${approverName},`,
+      intro: `${requesterName} requested your approval for this task.`,
+      bodyHtml: `${taskBlock(task)}${note ? `<p style="margin:0 0 16px;color:#555;font-size:13px"><strong>Note:</strong> ${escapeHtml(note)}</p>` : ''}`,
+      ctaLabel: 'Review task',
+      ctaUrl: taskUrl(task),
+    }),
+  });
+}
+
+/** An approval request was accepted or rejected. */
+async function sendApprovalResultEmail({ to, userName, task, approved, note, decidedByName }) {
+  if (!to) return false;
+  const outcome = approved ? 'approved' : 'rejected';
+  const colour = approved ? '#16a34a' : '#dc2626';
+
+  return send({
+    to,
+    subject: `[TaskFlow Pro] Approval ${outcome}: "${task.title}"`,
+    html: layout({
+      heading: `Hi ${userName},`,
+      intro: `${decidedByName} ${outcome} your approval request.`,
+      bodyHtml: `${taskBlock(task, `<p style="margin:6px 0 0;font-size:13px;color:${colour}"><strong>${outcome.toUpperCase()}</strong></p>`)}
+        ${note ? `<p style="margin:0 0 16px;color:#555;font-size:13px"><strong>Comment:</strong> ${escapeHtml(note)}</p>` : ''}`,
+      ctaLabel: 'Open task',
+      ctaUrl: taskUrl(task),
+    }),
+  });
+}
+
+/** The task deadline changed. */
+async function sendDeadlineChangedEmail({ to, userName, task, oldDue, newDue, actorName }) {
+  if (!to) return false;
+
+  return send({
+    to,
+    subject: `[TaskFlow Pro] Deadline changed: "${task.title}"`,
+    html: layout({
+      heading: `Hi ${userName},`,
+      intro: `${actorName} changed the deadline for this task.`,
+      bodyHtml: `${taskBlock(task, `
+        <p style="margin:6px 0 0;font-size:13px;color:#555"><strong>Previous:</strong> ${escapeHtml(oldDue || '—')}</p>
+        <p style="margin:4px 0 0;font-size:13px;color:#dc2626"><strong>New:</strong> ${escapeHtml(newDue || '—')}</p>`)}`,
+      ctaLabel: 'Open task',
+      ctaUrl: taskUrl(task),
+    }),
+  });
+}
+
+/** An important project update (status, manager or dates). */
+async function sendProjectUpdateEmail({ to, userName, project, summary, actorName }) {
+  if (!to) return false;
+  const url = `${config.server.appUrl}/pages/projects.html?project=${encodeURIComponent(project.id)}`;
+
+  return send({
+    to,
+    subject: `[TaskFlow Pro] Project update: "${project.name}"`,
+    html: layout({
+      heading: `Hi ${userName},`,
+      intro: `${actorName} updated the project.`,
+      bodyHtml: `
+        <div style="background:#f8faff;border-left:4px solid #2E75B6;border-radius:6px;padding:14px 16px;margin-bottom:20px">
+          <div style="font-size:15px;font-weight:700;color:#1a1a2e">${escapeHtml(project.name)}</div>
+          <p style="margin:6px 0 0;font-size:13px;color:#555">${escapeHtml(summary)}</p>
+        </div>`,
+      ctaLabel: 'Open project',
+      ctaUrl: url,
+    }),
+  });
+}
+
 /** Password reset link. The raw token is never stored server-side. */
 async function sendPasswordResetEmail({ to, name, token, expiresMinutes }) {
   if (!to) return false;
@@ -185,8 +345,14 @@ module.exports = {
   send,
   sendAssignmentEmail,
   sendDeadlineEmail,
+  sendMentionEmail,
+  sendApprovalRequestEmail,
+  sendApprovalResultEmail,
+  sendDeadlineChangedEmail,
+  sendProjectUpdateEmail,
   sendPasswordResetEmail,
   verifyConnection,
+  setTransportFactory,
   escapeHtml,
   layout,
 };

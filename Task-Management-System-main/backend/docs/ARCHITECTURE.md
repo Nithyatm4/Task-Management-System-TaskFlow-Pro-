@@ -1,4 +1,4 @@
-﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-6)
+﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-7)
 
 ## 1. Shape
 
@@ -55,6 +55,7 @@ backend/
 â”‚   â”œâ”€â”€ audit-trail.service.js    hash-chained audit_log writer + verifier
 â”‚   â”œâ”€â”€ email.service.js          nodemailer, escaped templates, never throws
 â”‚   â”œâ”€â”€ notification.service.js   fan-out + per-day de-duplication
+â”‚   â”œâ”€â”€ realtime.service.js       Socket.IO auth, rooms and server-push events
 â”‚   â”œâ”€â”€ audit.service.js          activity log writes and reads
 â”‚   â””â”€â”€ storage.service.js        magic-byte validation + opaque file names
 â”‚
@@ -250,6 +251,33 @@ utilisation, time by project, time by task and weekly trends. Monthly
 timesheets are a reported aggregation of weekly records; there is deliberately
 no duplicate monthly table.
 
+### Notifications, mentions and approvals (Phase 7)
+
+`services/notification.service.js` is the single fan-out point: every caller
+asks it to notify, and every in-app row carries a deterministic `dedupe_key`
+(`mention:<commentId>:<userId>`, `comment:<commentId>:<userId>`,
+`approval_request:<approvalId>`, `deadline:<user>:<task>:<day>`), so overlapping
+jobs and retries cannot create duplicates. Channel preferences live in
+`notification_preferences`; a missing row means "enabled" so existing users keep
+their notifications after an upgrade.
+
+| Concern | Implementation |
+|---|---|
+| Event types | `assigned`, `reassigned`, `deadline`, `deadline_changed`, `deadline_approaching`, `updated`, `completed`, `comment`, `mention`, `approval_request`, `approval_result`, `project_update` |
+| Preferences | one row per `(user, channel, event_type)`; `in_app` and `email` are independent toggles |
+| Mentions | `@email` tokens in comment text; only users who can already read the task are notified |
+| Replies | one level deep (`parent_comment_id`); the parent author is notified instead of the assignee when they differ |
+| Approvals | `task_approvals` rows with a nominated approver; the requester can never approve their own request |
+| E-mail | best-effort side effect with 3 attempts (250 ms/500 ms backoff); disabled SMTP is a logged no-op, never an error |
+| Realtime | `services/realtime.service.js` authenticates sockets with the same JWT + live-session + active-user path as HTTP, then joins `user:<id>` and the `project:<id>` rooms the user is allowed to read |
+
+There is **no client-to-server data read** over the socket: the only client event
+is `ping`, which echoes back the caller's own user id. Every other message is a
+server push addressed by room (`notification:new`, `task:created`,
+`task:updated`, `task:deleted`, `comment:new`, `project:updated`), so
+authorisation is decided once at connect time and cannot be widened by the
+client.
+
 
 ## 6. Validation
 
@@ -283,7 +311,9 @@ so even a mis-stored file cannot execute in the browser.
 `jobs/index.js` owns scheduling; each job is a module exporting `{ name, run }`.
 The deadline reminder is idempotent per `(user, task, day)`, uses the database clock
 rather than the process clock, skips overlapping runs, and returns a summary object
-instead of writing to the console.
+instead of writing to the console. It also checks the recipient's `email`
+preference before sending the reminder e-mail, and skips the in-app row when the
+user has disabled that channel.
 
 Jobs run in-process, as in the original build. Moving them to a separate worker is
 now a deployment change (delete the `start()` call, add a worker entry point), not a

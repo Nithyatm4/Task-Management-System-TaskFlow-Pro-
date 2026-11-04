@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Notifications – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link rel="stylesheet" href="/assets/css/notifications.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+enforceMustChangePassword();
+renderLayout('Notifications', 'History, mentions and delivery preferences', 'notifications');
+
+document.getElementById('page-content').innerHTML = `
+  <div class="notif-summary">
+    <div class="notif-stat">
+      <p class="notif-stat-label">Total loaded</p>
+      <div class="notif-stat-value" id="statTotal">0</div>
+      <p class="notif-stat-note">Most recent 100</p>
+    </div>
+    <div class="notif-stat">
+      <p class="notif-stat-label">Unread</p>
+      <div class="notif-stat-value" id="statUnread">0</div>
+      <p class="notif-stat-note">Need your attention</p>
+    </div>
+    <div class="notif-stat">
+      <p class="notif-stat-label">Mentions</p>
+      <div class="notif-stat-value" id="statMentions">0</div>
+      <p class="notif-stat-note">Someone tagged you</p>
+    </div>
+    <div class="notif-stat">
+      <p class="notif-stat-label">Approvals</p>
+      <div class="notif-stat-value" id="statApprovals">0</div>
+      <p class="notif-stat-note">Requests and decisions</p>
+    </div>
+  </div>
+
+  <div class="notif-page-grid">
+    <div class="card">
+      <div class="card-header" style="align-items:flex-start">
+        <div>
+          <h4>${icon('bell', 15)} Notification history</h4>
+          <p class="text-muted" style="font-size:12px;margin:4px 0 0">Everything addressed to you across tasks, mentions and approvals.</p>
+        </div>
+        <span class="text-muted" style="font-size:12px;white-space:nowrap">
+          <span class="live-dot" id="liveDot"></span><span id="liveLabel">Polling</span>
+        </span>
+      </div>
+      <div class="card-body" style="padding-top:14px">
+        <div class="notif-toolbar">
+          <button class="seg-btn active" id="filterAll" onclick="setFilter(false)">All</button>
+          <button class="seg-btn" id="filterUnread" onclick="setFilter(true)">Unread only</button>
+          <select onchange="applyType(this.value)" aria-label="Filter by type">
+            <option value="">All types</option>
+            <option value="mention">Mentions</option>
+            <option value="comment">Comments</option>
+            <option value="assigned">Assignments</option>
+            <option value="reassigned">Reassignments</option>
+            <option value="deadline">Deadline reminders</option>
+            <option value="deadline_changed">Deadline changes</option>
+            <option value="approval_request">Approval requests</option>
+            <option value="approval_result">Approval decisions</option>
+            <option value="project_update">Project updates</option>
+            <option value="updated">Task updates</option>
+            <option value="completed">Completed tasks</option>
+          </select>
+          <span class="spacer"></span>
+          <span id="pageStatus" style="font-size:12px;font-weight:600"></span>
+          <button class="btn btn-sm btn-secondary" onclick="markAllRead()">${icon('check', 12)} Mark all read</button>
+        </div>
+        <div id="notificationList" style="border:1px solid #eef2f7;border-radius:10px;overflow:hidden">
+          <div class="loading">Loading notifications…</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h4>${icon('settings', 15)} Delivery preferences</h4>
+      </div>
+      <div class="card-body" style="padding-top:10px">
+        <p class="text-muted" style="font-size:12px;margin:0 0 10px">Choose which events reach the bell and which also send email. Changes apply immediately.</p>
+        <div id="preferenceList"><div class="loading">Loading preferences…</div></div>
+        <div style="display:flex;justify-content:flex-end;margin-top:14px">
+          <button class="btn btn-sm btn-primary" onclick="savePreferences()">${icon('check', 12)} Save preferences</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+const TYPE_META = {
+  assigned:            { icon: 'user-check',      color: '#2563eb', label: 'Assignment' },
+  reassigned:          { icon: 'user-check',      color: '#2563eb', label: 'Reassigned' },
+  deadline:            { icon: 'clock',           color: '#ea580c', label: 'Deadline' },
+  deadline_approaching:{ icon: 'clock',           color: '#ea580c', label: 'Deadline' },
+  deadline_changed:    { icon: 'calendar',        color: '#d97706', label: 'Deadline changed' },
+  updated:             { icon: 'pencil',          color: '#7c3aed', label: 'Updated' },
+  completed:           { icon: 'check-circle',    color: '#16a34a', label: 'Completed' },
+  comment:             { icon: 'message-circle',  color: '#0891b2', label: 'Comment' },
+  mention:             { icon: 'at-sign',         color: '#db2777', label: 'Mention' },
+  approval_request:    { icon: 'clipboard-check', color: '#ca8a04', label: 'Approval requested' },
+  approval_result:     { icon: 'shield-check',    color: '#15803d', label: 'Approval decision' },
+  project_update:      { icon: 'briefcase',       color: '#4f46e5', label: 'Project update' },
+};
+
+const state = {
+  items: [],
+  offset: 0,
+  limit: 30,
+  unreadOnly: false,
+  type: '',
+  hasMore: false,
+  preferences: [],
+};
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+function statusMessage(text, good = true) {
+  const el = document.getElementById('pageStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = good ? '#15803d' : '#dc2626';
+  window.clearTimeout(statusMessage._timer);
+  statusMessage._timer = window.setTimeout(() => { el.textContent = ''; }, 4000);
+}
+
+async function loadStats() {
+  try {
+    const [all, unread] = await Promise.all([
+      apiV1.get('/notifications?limit=100'),
+      apiV1.get('/notifications/unread-count'),
+    ]);
+    const mentions = all.filter((n) => n.type === 'mention').length;
+    const approvals = all.filter((n) => n.type === 'approval_request' || n.type === 'approval_result').length;
+    document.getElementById('statTotal').textContent = String(all.length);
+    document.getElementById('statUnread').textContent = String(unread.unread ?? 0);
+    document.getElementById('statMentions').textContent = String(mentions);
+    document.getElementById('statApprovals').textContent = String(approvals);
+  } catch (_) {}
+}
+
+async function loadList(reset = true) {
+  if (reset) {
+    state.offset = 0;
+    state.items = [];
+  }
+
+  const params = new URLSearchParams();
+  params.set('limit', String(state.limit));
+  params.set('offset', String(state.offset));
+  if (state.unreadOnly) params.set('unreadOnly', 'true');
+  if (state.type) params.set('type', state.type);
+
+  const host = document.getElementById('notificationList');
+  if (reset) host.innerHTML = '<div class="loading">Loading notifications…</div>';
+
+  try {
+    const rows = await apiV1.get('/notifications?' + params.toString());
+    state.items = state.items.concat(rows);
+    state.hasMore = rows.length === state.limit;
+    renderList();
+  } catch (error) {
+    host.innerHTML = '<div class="empty-state"><p>' + esc(error.message) + '</p></div>';
+  }
+}
+
+function renderList() {
+  const host = document.getElementById('notificationList');
+  if (!state.items.length) {
+    host.innerHTML = '<div class="empty-state">' + icon('bell-off', 34) +
+      '<p>No notifications here</p><span>Adjust the filter or you are all caught up.</span></div>';
+    return;
+  }
+
+  host.innerHTML = state.items.map((n) => {
+    const meta = TYPE_META[n.type] || { icon: 'bell', color: '#64748b', label: 'Info' };
+    return '<div class="notif-row ' + (n.isRead ? '' : 'unread') + '">' +
+      '<div class="notif-row-icon" style="background:' + meta.color + '16;color:' + meta.color + '">' +
+        icon(meta.icon, 17) + '</div>' +
+      '<div class="notif-row-main">' +
+        '<div class="notif-row-top">' +
+          '<span class="notif-row-type" style="color:' + meta.color + '">' + meta.label + '</span>' +
+          '<span class="notif-row-time">' + timeAgo(n.createdAt) + '</span>' +
+        '</div>' +
+        '<p class="notif-row-msg">' + esc(n.message) + '</p>' +
+        (n.taskId
+          ? '<a class="notif-row-task" href="/pages/task-detail.html?id=' + n.taskId + '">' +
+            icon('external-link', 11) + ' ' + esc(n.taskTitle || ('Task #' + n.taskId)) + '</a>'
+          : '') +
+      '</div>' +
+      (n.isRead ? '' : '<div class="notif-unread-dot"></div>') +
+      '<div class="notif-row-actions">' +
+        (n.isRead ? '' : '<button class="btn btn-sm btn-secondary" title="Mark read" onclick="markRead(' + n.id + ')">' + icon('check', 12) + '</button>') +
+        '<button class="btn btn-sm btn-danger" title="Delete" onclick="removeNotification(' + n.id + ')">' + icon('trash-2', 12) + '</button>' +
+      '</div>' +
+    '</div>';
+  }).join('') +
+  (state.hasMore
+    ? '<div style="padding:14px;text-align:center"><button class="btn btn-sm btn-secondary" onclick="loadMore()">Load older notifications</button></div>'
+    : '');
+}
+
+async function markRead(id) {
+  try {
+    await apiV1.patch('/notifications/' + id + '/read');
+    const item = state.items.find((n) => n.id === id);
+    if (item) item.isRead = true;
+    renderList();
+    loadStats();
+    if (typeof refreshNotifBadge === 'function') refreshNotifBadge();
+  } catch (error) {
+    statusMessage(error.message, false);
+  }
+}
+
+async function markAllRead() {
+  try {
+    await apiV1.patch('/notifications/read-all');
+    state.items.forEach((n) => { n.isRead = true; });
+    renderList();
+    loadStats();
+    if (typeof refreshNotifBadge === 'function') refreshNotifBadge();
+    statusMessage('All notifications marked as read.');
+  } catch (error) {
+    statusMessage(error.message, false);
+  }
+}
+
+async function removeNotification(id) {
+  try {
+    await apiV1.delete('/notifications/' + id);
+    state.items = state.items.filter((n) => n.id !== id);
+    renderList();
+    loadStats();
+    if (typeof refreshNotifBadge === 'function') refreshNotifBadge();
+    statusMessage('Notification deleted.');
+  } catch (error) {
+    statusMessage(error.message, false);
+  }
+}
+
+function setFilter(unreadOnly) {
+  state.unreadOnly = unreadOnly;
+  document.getElementById('filterAll').classList.toggle('active', !unreadOnly);
+  document.getElementById('filterUnread').classList.toggle('active', unreadOnly);
+  loadList(true);
+}
+
+function applyType(value) {
+  state.type = value;
+  loadList(true);
+}
+
+function loadMore() {
+  state.offset += state.limit;
+  loadList(false);
+}
+
+async function loadPreferences() {
+  try {
+    const data = await apiV1.get('/notifications/preferences');
+    state.preferences = data.preferences || [];
+    renderPreferences();
+  } catch (error) {
+    document.getElementById('preferenceList').innerHTML =
+      '<p class="text-muted" style="font-size:12px">' + esc(error.message) + '</p>';
+  }
+}
+
+function renderPreferences() {
+  const host = document.getElementById('preferenceList');
+  host.innerHTML =
+    '<div class="pref-row" style="border-bottom:0;padding-bottom:4px">' +
+      '<div></div><div class="pref-head">In-app</div><div class="pref-head">Email</div>' +
+    '</div>' +
+    state.preferences.map((pref) => 
+      '<div class="pref-row">' +
+        '<div class="pref-label">' + esc(pref.label) + '</div>' +
+        '<div class="pref-cell"><input type="checkbox" data-event="' + esc(pref.eventType) + '" data-channel="in_app" ' + (pref.inApp ? 'checked' : '') + ' /></div>' +
+        '<div class="pref-cell"><input type="checkbox" data-event="' + esc(pref.eventType) + '" data-channel="email" ' + (pref.email ? 'checked' : '') + ' /></div>' +
+      '</div>').join('');
+}
+
+async function savePreferences() {
+  const preferences = state.preferences.map((pref) => ({
+    event_type: pref.eventType,
+    in_app: document.querySelector('input[data-event="' + pref.eventType + '"][data-channel="in_app"]').checked,
+    email: document.querySelector('input[data-event="' + pref.eventType + '"][data-channel="email"]').checked,
+  }));
+
+  try {
+    const data = await apiV1.put('/notifications/preferences', { preferences });
+    state.preferences = data.preferences || preferences;
+    renderPreferences();
+    statusMessage('Notification preferences saved.');
+  } catch (error) {
+    statusMessage(error.message, false);
+  }
+}
+
+function setLive(connected) {
+  const dot = document.getElementById('liveDot');
+  const label = document.getElementById('liveLabel');
+  if (!dot || !label) return;
+  dot.classList.toggle('on', Boolean(connected));
+  label.textContent = connected ? 'Live' : 'Polling';
+}
+
+window.addEventListener('tf:notification', () => {
+  loadStats();
+  if (state.offset === 0) loadList(true);
+});
+
+window.addEventListener('tf:realtime-connected', () => setLive(true));
+window.addEventListener('tf:realtime-disconnected', () => setLive(false));
+
+loadStats();
+loadList(true);
+loadPreferences();
+setLive(Boolean(window.tfSocket && window.tfSocket.connected));
+</script>
+</body>
+</html>

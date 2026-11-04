@@ -39,6 +39,10 @@ It began as a student DBMS project and was rebuilt in phases:
    configurable per-user capacity, working-day workload allocation with
    overload warnings, and five workforce reports (estimated vs actual,
    utilisation, project, task and weekly trends).
+8. **Phase 7** — notifications and collaboration: per-event in-app/e-mail
+   preferences with deduplication, `@email` mentions, one-level comment replies,
+   a task approval workflow, a Socket.IO realtime channel (authorised like HTTP,
+   server-push only) and an idempotent deadline reminder job.
 
 The original MySQL target has been replaced by **SQLite** so the system runs with
 no database server, no credentials and no setup beyond `npm install`. The reasoning
@@ -83,8 +87,15 @@ and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
   and working-day workload distribution with overload warnings (Phase 6)
 * Workforce reports: estimated versus actual hours, employee utilisation, time
   per project/task and weekly trends, all exportable to CSV in the UI (Phase 6)
-* Comments (with threaded replies) and file attachments
-* In-app notifications with deduplication and per-user preferences
+* Comments (with threaded replies), `@email` mentions and file attachments
+* In-app notifications with deduplication, per-event in-app/e-mail preferences,
+  a notification history page and live Socket.IO pushes (Phase 7)
+* Task approval workflow: request with a nominated or default approver
+  (project manager → creator → admin), no self-approval, approve/reject with an
+  audit trail and notifications on both sides (Phase 7)
+* E-mail notifications for assignments, deadline reminders, mentions, approvals
+  and important project updates, with 3-attempt retry/backoff and no duplicates
+  when SMTP is disabled (Phase 7)
 * Governance tables: task history, append-only hash-chained audit log, approval workflow,
   AI recommendation storage
 * Deadline reminder job (due today / due tomorrow), de-duplicated per day
@@ -99,7 +110,7 @@ and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
 | Layer | Choice |
 |---|---|
 | Frontend | HTML, CSS, vanilla JavaScript (static, served by Express) |
-| Backend | Node.js ≥ 22.13, Express 4 |
+| Backend | Node.js ≥ 22.13, Express 4, Socket.IO (same-origin client bundle) |
 | Database | SQLite via Node's built-in `node:sqlite` (WAL mode) |
 | Auth | JSON Web Tokens (HS256), bcrypt-family hashing (`bcryptjs`) |
 | Validation | zod |

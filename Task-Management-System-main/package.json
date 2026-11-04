@@ -30,6 +30,10 @@
     "multer": "^2.0.1",
     "node-cron": "^3.0.3",
     "nodemailer": "^6.9.14",
+    "socket.io": "^4.8.4",
     "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   }
 }

@@ -269,21 +269,97 @@ async function remove(id) {
 async function listComments(taskId) {
   return db.query(
     `SELECT c.id, c.task_id, c.user_id, c.comment_text, c.created_at,
-            u.name AS author, u.avatar AS author_avatar
+            c.parent_comment_id, c.edited_at, c.deleted_at,
+            u.name AS author, u.avatar AS author_avatar,
+            pu.name AS parent_author
        FROM comments c
        JOIN users u ON c.user_id = u.id
-      WHERE c.task_id = ?
+       LEFT JOIN comments pc ON c.parent_comment_id = pc.id
+       LEFT JOIN users pu ON pc.user_id = pu.id
+      WHERE c.task_id = ? AND c.deleted_at IS NULL
       ORDER BY c.created_at ASC, c.id ASC`,
     [taskId]
   );
 }
 
-async function addComment({ taskId, userId, text }) {
+async function findComment(commentId) {
+  return db.queryOne(
+    'SELECT * FROM comments WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+    [commentId]
+  );
+}
+
+async function addComment({ taskId, userId, text, parentCommentId = null }) {
   const { insertId } = await db.execute(
-    'INSERT INTO comments (task_id, user_id, comment_text) VALUES (?, ?, ?)',
-    [taskId, userId, text]
+    `INSERT INTO comments (task_id, user_id, comment_text, parent_comment_id)
+     VALUES (?, ?, ?, ?)`,
+    [taskId, userId, text, parentCommentId]
   );
   return insertId;
+}
+
+// ── approvals ───────────────────────────────────────────────────────────────
+
+const APPROVAL_SELECT = `
+  SELECT a.id, a.entity_type, a.entity_id, a.requested_by, a.approver_id,
+         a.status, a.request_note, a.decision_note, a.decided_at,
+         a.created_at, a.updated_at,
+         requester.name AS requested_by_name,
+         approver.name AS approver_name, approver.email AS approver_email
+    FROM task_approvals a
+    JOIN users requester ON a.requested_by = requester.id
+    LEFT JOIN users approver ON a.approver_id = approver.id`;
+
+async function listApprovals(taskId) {
+  return db.query(
+    `${APPROVAL_SELECT}
+      WHERE a.entity_type = 'task' AND a.entity_id = ?
+      ORDER BY CASE WHEN a.status = 'pending' THEN 0 ELSE 1 END,
+               a.created_at DESC, a.id DESC`,
+    [taskId]
+  );
+}
+
+async function findApproval(taskId, approvalId) {
+  return db.queryOne(
+    `${APPROVAL_SELECT}
+      WHERE a.id = ? AND a.entity_type = 'task' AND a.entity_id = ?
+      LIMIT 1`,
+    [approvalId, taskId]
+  );
+}
+
+async function findPendingApproval(taskId) {
+  return db.queryOne(
+    `${APPROVAL_SELECT}
+      WHERE a.entity_type = 'task' AND a.entity_id = ? AND a.status = 'pending'
+      ORDER BY a.created_at DESC, a.id DESC
+      LIMIT 1`,
+    [taskId]
+  );
+}
+
+async function createApproval({ taskId, requestedBy, approverId, note }) {
+  const { insertId } = await db.execute(
+    `INSERT INTO task_approvals
+       (entity_type, entity_id, requested_by, approver_id, status, request_note)
+     VALUES ('task', ?, ?, ?, 'pending', ?)`,
+    [taskId, requestedBy, approverId, note ?? null]
+  );
+  return insertId;
+}
+
+async function decideApproval({ approvalId, status, decisionNote }) {
+  const { affectedRows } = await db.execute(
+    `UPDATE task_approvals
+        SET status = ?,
+            decision_note = ?,
+            decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE id = ? AND status = 'pending'`,
+    [status, decisionNote ?? null, approvalId]
+  );
+  return affectedRows > 0;
 }
 
 // ── attachments ─────────────────────────────────────────────────────────────
@@ -599,7 +675,13 @@ module.exports = {
   updateStatus,
   remove,
   listComments,
+  findComment,
   addComment,
+  listApprovals,
+  findApproval,
+  findPendingApproval,
+  createApproval,
+  decideApproval,
   listAttachments,
   addAttachment,
   findAttachment,

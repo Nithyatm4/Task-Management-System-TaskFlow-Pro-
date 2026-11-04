@@ -469,3 +469,24 @@ svg { display:inline-block; vertical-align:middle; flex-shrink:0; }
    ======================================== */
 .logout-btn { display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:rgba(255,255,255,.6);cursor:pointer;font-size:14px;transition:var(--transition);width:100%;background:transparent;border:none; }
 .logout-btn:hover { background:rgba(231,76,60,.15);color:var(--danger); }
+
+.notif-panel-footer { justify-content:space-between; }
+.notif-panel-footer span { display:inline-flex;align-items:center;gap:5px; }
+.notif-panel-footer .notif-mark-all { display:inline-flex;align-items:center;gap:4px; }
+
+/* ========================================
+   REALTIME TOASTS
+   ======================================== */
+.tf-toast-host {
+  position:fixed;right:22px;bottom:22px;z-index:4000;
+  display:flex;flex-direction:column;gap:10px;max-width:360px;
+}
+.tf-toast {
+  background:#0f172a;color:#fff;border-radius:10px;padding:13px 16px;
+  box-shadow:0 18px 40px rgba(15,23,42,.28);
+  border-left:4px solid #38bdf8;animation:tfToastIn .18s ease-out;
+}
+.tf-toast-title { font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#7dd3fc;margin-bottom:4px; }
+.tf-toast-body { font-size:13px;line-height:1.45;color:#e2e8f0; }
+.tf-toast-out { opacity:0;transform:translateY(6px);transition:all .22s ease; }
+@keyframes tfToastIn { from { opacity:0;transform:translateY(8px); } to { opacity:1;transform:translateY(0); } }

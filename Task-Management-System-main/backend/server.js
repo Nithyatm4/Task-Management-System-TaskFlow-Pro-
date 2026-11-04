@@ -30,6 +30,7 @@ function banner(probe) {
     `  schema        ${probe.tables} tables  ·  ${probe.latencyMs} ms`,
     `  uploads       ${config.uploads.root}`,
     `  e-mail        ${config.email.enabled ? 'enabled' : 'disabled (in-app notifications only)'}`,
+    '  realtime      Socket.IO /socket.io',
     `  jobs          ${config.jobs.enabled ? `${config.jobs.deadlineCron} (${config.jobs.timezone})` : 'disabled'}`,
     '',
     `  API           ${config.server.appUrl}/api/v1`,
@@ -97,12 +98,16 @@ async function start() {
   const emailService = require('./services/email.service');
   await emailService.verifyConnection();
 
-  // ── 4. HTTP ──────────────────────────────────────────────────────────────
+  // ── 4. HTTP + WebSocket ──────────────────────────────────────────────────
+  const http = require('http');
   const createApp = require('./app');
+  const realtime = require('./services/realtime.service');
   const app = createApp();
+  const httpServer = http.createServer(app);
+  realtime.init(httpServer);
 
   await new Promise((resolve, reject) => {
-    server = app.listen(config.server.port, (error) => (error ? reject(error) : resolve()));
+    server = httpServer.listen(config.server.port, (error) => (error ? reject(error) : resolve()));
     server.on('error', reject);
   });
 
@@ -146,6 +151,13 @@ async function shutdown(signal, exitCode = 0) {
     require('./jobs').stop();
   } catch (error) {
     logger.error('shutdown.jobs', { message: error.message });
+  }
+
+  try {
+    await require('./services/realtime.service').close();
+    logger.info('shutdown.realtime_closed');
+  } catch (error) {
+    logger.error('shutdown.realtime', { message: error.message });
   }
 
   if (server) {

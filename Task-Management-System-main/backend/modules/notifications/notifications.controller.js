@@ -3,28 +3,45 @@
 /** HTTP layer for the notifications module. */
 
 const asyncHandler = require('../../utils/asyncHandler');
+const ApiError = require('../../utils/ApiError');
 const { send, noContent } = require('../../utils/respond');
 const pagination = require('../../utils/pagination');
 const service = require('../../services/notification.service');
 
-const list = asyncHandler(async (req, res) => {
-  const page = pagination.parse(req, { defaultLimit: 20, maxLimit: 100 });
-  const rows = await service.listForUser(req.user.id, page);
-  const unread = await service.unreadCount(req.user.id);
-
-  const mapped = rows.map((row) => ({
+function mapOne(row) {
+  return {
     id: Number(row.id),
+    userId: Number(row.user_id),
     taskId: row.task_id === null ? null : Number(row.task_id),
     taskTitle: row.task_title ?? null,
+    entityType: row.entity_type ?? null,
+    entityId: row.entity_id === null || row.entity_id === undefined
+      ? null
+      : Number(row.entity_id),
     message: row.message,
     type: row.type,
     isRead: Boolean(row.is_read),
+    readAt: row.read_at ?? null,
     createdAt: row.created_at,
-  }));
+  };
+}
+
+const list = asyncHandler(async (req, res) => {
+  const page = pagination.parse(req, { defaultLimit: 20, maxLimit: 100 });
+  const filters = {
+    ...page,
+    unreadOnly: Boolean(req.query.unreadOnly),
+    type: req.query.type || null,
+  };
+  const [rows, total, unread] = await Promise.all([
+    service.listForUser(req.user.id, filters),
+    service.countForUser(req.user.id, filters),
+    service.unreadCount(req.user.id),
+  ]);
 
   return send(req, res, {
-    data: mapped,
-    meta: { ...pagination.meta(page, rows.length + page.offset), unread },
+    data: rows.map(mapOne),
+    meta: { ...pagination.meta(page, total), unread },
     // Legacy: the original GET /api/notifications returned
     // { success, notifications, unread } with raw columns.
     legacy: {
@@ -65,7 +82,27 @@ const markAllRead = asyncHandler(async (req, res) => {
   });
 });
 
-const remove = asyncHandler(async (req, res) => noContent(req, res));
+const remove = asyncHandler(async (req, res) => {
+  const removed = await service.deleteForUser(req.user.id, req.params.id);
+  if (!removed) throw ApiError.notFound('Notification', 'NOTIFICATION_NOT_FOUND');
+  return noContent(req, res);
+});
+
+const getPreferences = asyncHandler(async (req, res) => {
+  const preferences = await service.getPreferences(req.user.id);
+  return send(req, res, {
+    data: { channels: service.CHANNELS, preferences },
+    legacy: { success: true, preferences },
+  });
+});
+
+const updatePreferences = asyncHandler(async (req, res) => {
+  const preferences = await service.updatePreferences(req.user.id, req.body.preferences);
+  return send(req, res, {
+    data: { channels: service.CHANNELS, preferences },
+    legacy: { success: true, message: 'Preferences updated', preferences },
+  });
+});
 
 /**
  * Bare-array shape used by the legacy `/api/users/notifications/all` path.
@@ -88,4 +125,13 @@ const listLegacyArray = asyncHandler(async (req, res) => {
   );
 });
 
-module.exports = { list, listLegacyArray, unreadCount, markRead, markAllRead, remove };
+module.exports = {
+  list,
+  listLegacyArray,
+  unreadCount,
+  markRead,
+  markAllRead,
+  remove,
+  getPreferences,
+  updatePreferences,
+};

@@ -236,6 +236,12 @@ async function deleteTask(id) {
 
 function viewTask(id) { window.location.href = `/pages/task-detail.html?id=${id}`; }
 
+window.addEventListener('tf:task-changed', function (event) {
+  if (event.detail && Number(event.detail.actorId) === Number(getUser()?.id)) return;
+  if (document.querySelector('.modal-overlay.open, .modal.open')) return;
+  loadTasks();
+});
+
 init();
 </script>
 </body>
