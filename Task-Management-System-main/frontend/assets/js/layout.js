@@ -76,6 +76,9 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
         <div class="nav-item ${activePage === 'kanban' ? 'active' : ''}" onclick="navigate('kanban')">
           <span class="nav-icon">${icon('columns', 17)}</span><span class="nav-label">Kanban Board</span>
         </div>
+        <div class="nav-item ${activePage === 'analytics' ? 'active' : ''}" onclick="navigate('analytics')">
+          <span class="nav-icon">${icon('bar-chart', 17)}</span><span class="nav-label">Analytics</span>
+        </div>
         <div class="nav-item ${activePage === 'activity' ? 'active' : ''}" onclick="navigate('activity')">
           <span class="nav-icon">${icon('activity', 17)}</span><span class="nav-label">Activity Log</span>
         </div>
@@ -152,6 +155,7 @@ function navigate(page) {
     dashboard:  '/pages/dashboard.html',
     tasks:      '/pages/tasks.html',
     kanban:     '/pages/kanban.html',
+    analytics:  '/pages/analytics.html',
     activity:   '/pages/activity.html',
     projects:   '/pages/projects.html',
     timesheets: '/pages/timesheets.html',

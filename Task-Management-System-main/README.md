@@ -43,6 +43,10 @@ It began as a student DBMS project and was rebuilt in phases:
    preferences with deduplication, `@email` mentions, one-level comment replies,
    a task approval workflow, a Socket.IO realtime channel (authorised like HTTP,
    server-push only) and an idempotent deadline reminder job.
+9. **Phase 8** — analytics and reporting: organization dashboard, per-project
+   completion/delay/trend analytics, employee workload and completion rates,
+   team performance, five exportable reports (CSV, Excel and PDF downloads) —
+   all scoped by the existing permission model with no new tables.
 
 The original MySQL target has been replaced by **SQLite** so the system runs with
 no database server, no credentials and no setup beyond `npm install`. The reasoning
@@ -87,6 +91,9 @@ and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
   and working-day workload distribution with overload warnings (Phase 6)
 * Workforce reports: estimated versus actual hours, employee utilisation, time
   per project/task and weekly trends, all exportable to CSV in the UI (Phase 6)
+* Management analytics: organization dashboard, project completion and delay
+  analytics, employee workload/completion rates, team performance, and five
+  reports downloadable as CSV, Excel or PDF (Phase 8)
 * Comments (with threaded replies), `@email` mentions and file attachments
 * In-app notifications with deduplication, per-event in-app/e-mail preferences,
   a notification history page and live Socket.IO pushes (Phase 7)

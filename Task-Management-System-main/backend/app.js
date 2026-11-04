@@ -36,6 +36,7 @@ const projectRoutes = require('./modules/projects/projects.routes');
 const timeRoutes = require('./modules/time/time.routes');
 const notificationRoutes = require('./modules/notifications/notifications.routes');
 const healthRoutes = require('./modules/health/health.routes');
+const analyticsRoutes = require('./modules/analytics/analytics.routes');
 
 function buildApiRouter() {
   const router = express.Router();
@@ -48,6 +49,7 @@ function buildApiRouter() {
   router.use('/projects', projectRoutes);
   router.use('/time', timeRoutes);
   router.use('/notifications', notificationRoutes.router);
+  router.use('/analytics', analyticsRoutes);
   router.use('/health', healthRoutes);
 
   return router;

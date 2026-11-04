@@ -1,4 +1,4 @@
-﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-7)
+﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-8)
 
 ## 1. Shape
 
@@ -24,7 +24,9 @@ backend/
 â”‚   â”œâ”€â”€ tasks/                    task lifecycle, subtasks, dependencies, templates, recurrence, stats
 â”‚   â”œâ”€â”€ projects/                projects, membership, dashboard stats
 â”‚   â”œâ”€â”€ teams/                    teams and membership
+â”‚   â”œâ”€â”€ time/                     timers, timesheets, workload, reports
 â”‚   â”œâ”€â”€ notifications/            in-app notifications
+â”‚   â”œâ”€â”€ analytics/                org/project/employee/team analytics + reports
 â”‚   â””â”€â”€ health/                   liveness + readiness
 │
 â”œâ”€â”€ middleware/
@@ -56,6 +58,7 @@ backend/
 â”‚   â”œâ”€â”€ email.service.js          nodemailer, escaped templates, never throws
 â”‚   â”œâ”€â”€ notification.service.js   fan-out + per-day de-duplication
 â”‚   â”œâ”€â”€ realtime.service.js       Socket.IO auth, rooms and server-push events
+â”‚   â”œâ”€â”€ report-export.service.js  CSV / Excel / PDF report downloads
 â”‚   â”œâ”€â”€ audit.service.js          activity log writes and reads
 â”‚   â””â”€â”€ storage.service.js        magic-byte validation + opaque file names
 â”‚
@@ -277,6 +280,29 @@ server push addressed by room (`notification:new`, `task:created`,
 `task:updated`, `task:deleted`, `comment:new`, `project:updated`), so
 authorisation is decided once at connect time and cannot be widened by the
 client.
+
+### Analytics and reporting (Phase 8)
+
+`modules/analytics/` is a read-only module: it adds no tables, no views and no
+writes. It aggregates over the Phase 2 reporting views (`v_project_progress`,
+`v_timesheet_summary`) with JOINs, GROUP BY, aggregate functions and scalar
+subqueries, and every list is either paginated or capped at 1000 rows.
+
+Authorisation is applied in two layers:
+
+1. the route gate (`report:read:own`, `team:read`, `report:export`) decides
+   whether the caller may reach the endpoint at all;
+2. the service scopes the rows — projects are limited to `project:read:any`
+   holders, otherwise to projects the caller manages or belongs to; tasks reuse
+   the Phase 5 visibility policy; employees and reports fall back to
+   self-only rows for callers without a read-any permission.
+
+Exports live in `services/report-export.service.js` and are deliberately
+dependency-free: CSV (UTF-8 BOM), Excel as SpreadsheetML 2003 XML (`.xls` opens
+natively in Excel/LibreOffice without a ZIP container) and a minimal PDF 1.4
+writer with pagination and page numbers. One report definition
+(`columns` + display-ready `rows`) feeds JSON, CSV, Excel and PDF, so the four
+outputs can never disagree.
 
 
 ## 6. Validation

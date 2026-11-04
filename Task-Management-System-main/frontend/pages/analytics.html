@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Analytics – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/analytics.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+enforceMustChangePassword();
+const me = getUser();
+if (!hasPermission('report:read:own')) window.location.href = '/pages/dashboard.html';
+renderLayout('Analytics', 'Organization, project, employee and team analytics', 'analytics');
+
+const canReadAnyReport = hasPermission('report:read:any');
+const canSeeTeams = canReadAnyReport || hasPermission('time:read:any');
+const canExport = hasPermission('report:export');
+
+const state = {
+  projectPage: 1, projectStatus: '', projectSearch: '',
+  employeePage: 1, employeeSearch: '', employeeFrom: '', employeeTo: '',
+  teamPage: 1,
+};
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+function fmt(value) {
+  return Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+function showTab(name) {
+  state.tab = name;
+  document.querySelectorAll('.tab-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === name));
+  document.querySelectorAll('.tab-panel').forEach((panel) => { panel.hidden = panel.dataset.panel !== name; });
+  if (name === 'overview') loadOverview();
+  if (name === 'projects') loadProjects();
+  if (name === 'employees') loadEmployees();
+  if (name === 'teams') loadTeams();
+}
+
+/** apiV1 drops `meta`, which paginated lists need — fetch the envelope here. */
+async function fetchEnvelope(path) {
+  const res = await fetch('/api/v1' + path, { headers: { Authorization: `Bearer ${getToken()}` } });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json?.error?.message || 'Request failed');
+  return { data: json.data, meta: json.meta || {} };
+}
+
+function pagerHtml(id, page, total) {
+  const limit = 20;
+  const pages = Math.max(1, Math.ceil(total / limit));
+  return `<div class="pager">
+    <span class="pager-info">${fmt(total)} record${total === 1 ? '' : 's'} · page ${page} of ${pages}</span>
+    <button class="btn btn-sm btn-secondary" ${page <= 1 ? 'disabled' : ''} onclick="${id}(${page - 1})">${icon('chevron-left', 13)}</button>
+    <button class="btn btn-sm btn-secondary" ${page >= pages ? 'disabled' : ''} onclick="${id}(${page + 1})">${icon('chevron-right', 13)}</button>
+  </div>`;
+}
+
+const STATUS_CLASS = {
+  planning: 'badge-todo', active: 'badge-inprogress', on_hold: 'badge-medium',
+  completed: 'badge-done', cancelled: 'badge-low', archived: 'badge-low',
+  backlog: 'badge-low', todo: 'badge-todo', inprogress: 'badge-inprogress',
+  in_review: 'badge-medium', blocked: 'badge-high', done: 'badge-done',
+};
+function statusBadge(status) {
+  return `<span class="badge ${STATUS_CLASS[status] || 'badge-low'}">${esc(status)}</span>`;
+}
+function progressClass(percent) {
+  return percent >= 100 ? 'good' : percent >= 50 ? '' : percent >= 25 ? 'warn' : 'bad';
+}
+function trendArrow(row) {
+  if (row.trend === 'up') return '<span class="trend-up" title="More tasks completed in the last 30 days than the 30 before">▲</span>';
+  if (row.trend === 'down') return '<span class="trend-down" title="Fewer tasks completed in the last 30 days than the 30 before">▼</span>';
+  return '<span class="trend-flat" title="No change in completion pace">■</span>';
+}
+
+// ── overview ────────────────────────────────────────────────────────────────
+async function loadOverview() {
+  const content = document.getElementById('panel-overview');
+  content.innerHTML = '<div class="loading">Loading organization overview...</div>';
+  try {
+    const data = await apiV1.get('/analytics/overview');
+    const perf = data.performance || {};
+    content.innerHTML = `
+      <div class="an-hero">
+        <div>
+          <div class="score">${fmt(perf.averageProgress)}%</div>
+          <div class="score-label">Overall project performance</div>
+        </div>
+        <div class="an-progress ${progressClass(perf.averageProgress)}"><span style="width:${Math.min(100, perf.averageProgress || 0)}%"></span></div>
+        <div class="an-chips">
+          <span class="an-chip">${icon('check-circle', 13)} ${fmt(perf.fullyCompletedProjects)} fully completed</span>
+          <span class="an-chip">${icon('alert-circle', 13)} ${fmt(perf.projectsWithOverdueTasks)} with overdue work</span>
+        </div>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-card blue"><div class="stat-icon">${icon('briefcase', 22)}</div><div class="stat-info"><p>Total projects</p><h2>${fmt(data.projects.total)}</h2></div></div>
+        <div class="stat-card orange"><div class="stat-icon">${icon('zap', 22)}</div><div class="stat-info"><p>Active projects</p><h2>${fmt(data.projects.active)}</h2></div></div>
+        <div class="stat-card green"><div class="stat-icon">${icon('check-circle', 22)}</div><div class="stat-info"><p>Completed projects</p><h2>${fmt(data.projects.completed)}</h2></div></div>
+        <div class="stat-card blue"><div class="stat-icon">${icon('check-square', 22)}</div><div class="stat-info"><p>Total tasks</p><h2>${fmt(data.tasks.total)}</h2></div></div>
+        <div class="stat-card orange"><div class="stat-icon">${icon('clock', 22)}</div><div class="stat-info"><p>Pending tasks</p><h2>${fmt(data.tasks.pending)}</h2></div></div>
+        <div class="stat-card red"><div class="stat-icon">${icon('alert-circle', 22)}</div><div class="stat-info"><p>Overdue tasks</p><h2>${fmt(data.tasks.overdue)}</h2></div></div>
+        <div class="stat-card green"><div class="stat-icon">${icon('bar-chart', 22)}</div><div class="stat-info"><p>Completed tasks</p><h2>${fmt(data.tasks.completed)}</h2></div></div>
+      </div>
+      <div class="card" style="margin-top:20px">
+        <div class="card-header"><h4>Task status distribution</h4></div>
+        <div class="card-body">
+          ${(data.statusDistribution || []).length
+            ? `<div class="an-chips">${data.statusDistribution.map((s) => `<span class="an-chip">${statusBadge(s.status)} <b>${fmt(s.count)}</b></span>`).join('')}</div>`
+            : '<div class="empty-state">No tasks to report yet.</div>'}
+        </div>
+      </div>`;
+  } catch (error) {
+    content.innerHTML = `<div class="empty-state">${icon('alert-circle', 30)}<p>${esc(error.message)}</p></div>`;
+  }
+}
+
+// ── projects ────────────────────────────────────────────────────────────────
+async function loadProjects(page) {
+  state.projectPage = page || 1;
+  const content = document.getElementById('panel-projects');
+  content.innerHTML = '<div class="loading">Loading project analytics...</div>';
+  try {
+    const params = new URLSearchParams();
+    params.set('page', state.projectPage);
+    params.set('limit', 20);
+    if (state.projectStatus) params.set('status', state.projectStatus);
+    if (state.projectSearch) params.set('search', state.projectSearch);
+    const { data, meta } = await fetchEnvelope(`/analytics/projects?${params}`);
+    content.innerHTML = `
+      <div class="an-toolbar">
+        <div class="form-group"><label>Status</label>
+          <select onchange="state.projectStatus=this.value;loadProjects(1)">
+            <option value="">All statuses</option>
+            ${['planning','active','on_hold','completed','cancelled','archived'].map((s) => `<option value="${s}" ${state.projectStatus === s ? 'selected' : ''}>${s}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label>Search</label>
+          <input type="text" placeholder="Project name or code" value="${esc(state.projectSearch)}"
+                 onchange="state.projectSearch=this.value;loadProjects(1)" />
+        </div>
+      </div>
+      <div class="card"><div class="card-body"><div class="table-wrapper">
+        ${(data || []).length ? `<table><thead><tr>
+          <th>Project</th><th>Status</th><th>Manager</th><th>Progress</th>
+          <th>Tasks</th><th>Pending</th><th>Delayed</th><th>Avg days</th><th>Trend</th>
+        </tr></thead><tbody>
+          ${data.map((p) => `<tr>
+            <td><strong>${esc(p.name)}</strong>${p.code ? `<br><small style="color:var(--gray)">${esc(p.code)}</small>` : ''}</td>
+            <td>${statusBadge(p.status)}</td>
+            <td>${esc(p.managerName)}</td>
+            <td><div style="display:flex;align-items:center;gap:8px">
+              <div class="an-progress ${progressClass(p.progressPercent)}" style="min-width:80px"><span style="width:${Math.min(100, p.progressPercent)}%"></span></div>
+              <span class="an-progress-text">${fmt(p.progressPercent)}%</span></div></td>
+            <td>${fmt(p.completedTasks)} / ${fmt(p.totalTasks)}</td>
+            <td>${fmt(p.pendingTasks)}</td>
+            <td>${p.delayedTasks > 0 ? `<span class="badge badge-high">${fmt(p.delayedTasks)}</span>` : '0'}</td>
+            <td>${p.avgCompletionDays == null ? '—' : fmt(p.avgCompletionDays)}</td>
+            <td>${trendArrow(p)}</td>
+          </tr>`).join('')}
+        </tbody></table>` : '<div class="empty-state">No projects match these filters.</div>'}
+      </div></div></div>
+      ${pagerHtml('loadProjects', meta.page || state.projectPage, meta.total || 0)}`;
+  } catch (error) {
+    content.innerHTML = `<div class="empty-state">${icon('alert-circle', 30)}<p>${esc(error.message)}</p></div>`;
+  }
+}
+
+// ── employees ───────────────────────────────────────────────────────────────
+async function loadEmployees(page) {
+  state.employeePage = page || 1;
+  const content = document.getElementById('panel-employees');
+  content.innerHTML = '<div class="loading">Loading employee analytics...</div>';
+  try {
+    const params = new URLSearchParams();
+    params.set('page', state.employeePage);
+    params.set('limit', 20);
+    if (state.employeeSearch) params.set('search', state.employeeSearch);
+    if (state.employeeFrom) params.set('from', state.employeeFrom);
+    if (state.employeeTo) params.set('to', state.employeeTo);
+    const { data, meta } = await fetchEnvelope(`/analytics/employees?${params}`);
+    const maxShare = Math.max(...(data || []).map((e) => e.workloadShare || 0), 1);
+    content.innerHTML = `
+      ${canReadAnyReport ? '' : '<div class="overload-banner" style="margin-bottom:16px">You are viewing <strong>your own</strong> analytics only.</div>'}
+      <div class="an-toolbar">
+        <div class="form-group"><label>Search</label>
+          <input type="text" placeholder="Name or email" value="${esc(state.employeeSearch)}"
+                 onchange="state.employeeSearch=this.value;loadEmployees(1)" />
+        </div>
+        <div class="form-group"><label>Logged from</label>
+          <input type="date" value="${esc(state.employeeFrom)}" onchange="state.employeeFrom=this.value;loadEmployees(1)" />
+        </div>
+        <div class="form-group"><label>Logged to</label>
+          <input type="date" value="${esc(state.employeeTo)}" onchange="state.employeeTo=this.value;loadEmployees(1)" />
+        </div>
+      </div>
+      <div class="card"><div class="card-body"><div class="table-wrapper">
+        ${(data || []).length ? `<table><thead><tr>
+          <th>Employee</th><th>Role</th><th>Department</th><th>Open</th><th>Completed</th>
+          <th>Overdue</th><th>Completion</th><th>Est vs actual</th><th>Workload share</th>
+        </tr></thead><tbody>
+          ${data.map((e) => `<tr>
+            <td><strong>${esc(e.name)}</strong><br><small style="color:var(--gray)">${esc(e.email)}</small></td>
+            <td><small>${esc(e.role)}</small></td>
+            <td>${esc(e.departmentName || '—')}</td>
+            <td>${fmt(e.openTasks)}</td>
+            <td>${fmt(e.completedTasks)}</td>
+            <td>${e.overdueTasks > 0 ? `<span class="badge badge-high">${fmt(e.overdueTasks)}</span>` : '0'}</td>
+            <td>${e.completionRate == null ? '—' : fmt(e.completionRate) + '%'}</td>
+            <td>${fmt(e.estimatedHours)}h vs ${fmt(e.actualHours)}h</td>
+            <td><div style="display:flex;align-items:center;gap:8px">
+              <div class="an-progress" style="min-width:70px"><span style="width:${Math.round((e.workloadShare || 0) / maxShare * 100)}%"></span></div>
+              <span class="an-progress-text">${fmt(e.workloadShare)}%</span></div></td>
+          </tr>`).join('')}
+        </tbody></table>` : '<div class="empty-state">No employee data for these filters.</div>'}
+      </div></div></div>
+      ${pagerHtml('loadEmployees', meta.page || state.employeePage, meta.total || 0)}`;
+  } catch (error) {
+    content.innerHTML = `<div class="empty-state">${icon('alert-circle', 30)}<p>${esc(error.message)}</p></div>`;
+  }
+}
+
+// ── teams ───────────────────────────────────────────────────────────────────
+async function loadTeams(page) {
+  state.teamPage = page || 1;
+  const content = document.getElementById('panel-teams');
+  content.innerHTML = '<div class="loading">Loading team analytics...</div>';
+  try {
+    const params = new URLSearchParams();
+    params.set('page', state.teamPage);
+    params.set('limit', 20);
+    const { data, meta } = await fetchEnvelope(`/analytics/teams?${params}`);
+    content.innerHTML = `
+      <div class="card"><div class="card-body"><div class="table-wrapper">
+        ${(data || []).length ? `<table><thead><tr>
+          <th>Team</th><th>Leader</th><th>Members</th><th>Open</th><th>Completed</th>
+          <th>Overdue</th><th>Completion</th><th>Projects</th><th>Status mix</th>
+        </tr></thead><tbody>
+          ${data.map((t) => `<tr>
+            <td><strong>${esc(t.name)}</strong></td>
+            <td>${esc(t.leaderName || '—')}</td>
+            <td>${fmt(t.memberCount)}</td>
+            <td>${fmt(t.openTasks)}</td>
+            <td>${fmt(t.completedTasks)}</td>
+            <td>${t.overdueTasks > 0 ? `<span class="badge badge-high">${fmt(t.overdueTasks)}</span>` : '0'}</td>
+            <td>${t.completionRate == null ? '—' : fmt(t.completionRate) + '%'}</td>
+            <td>${fmt(t.projectCount)}</td>
+            <td><div class="an-chips">${(t.statusDistribution || []).map((s) => `<span class="an-chip">${statusBadge(s.status)} <b>${fmt(s.count)}</b></span>`).join('') || '—'}</div></td>
+          </tr>`).join('')}
+        </tbody></table>` : '<div class="empty-state">No teams to report yet.</div>'}
+      </div></div></div>
+      ${pagerHtml('loadTeams', meta.page || state.teamPage, meta.total || 0)}`;
+  } catch (error) {
+    content.innerHTML = `<div class="empty-state">${icon('alert-circle', 30)}<p>${esc(error.message)}</p></div>`;
+  }
+}
+
+// ── reports ─────────────────────────────────────────────────────────────────
+const REPORTS = [
+  { kind: 'projects', title: 'Project report', icon: 'briefcase',
+    description: 'Completion percentage, completed versus pending tasks, delayed tasks, progress trend and average completion time per project.' },
+  { kind: 'employees', title: 'Employee workload report', icon: 'users',
+    description: 'Workload distribution, completion rates, overdue assignments and estimated versus actual hours per employee.' },
+  { kind: 'timesheets', title: 'Timesheet report', icon: 'clock',
+    description: 'Weekly timesheets with entry counts, status and total hours.' },
+  { kind: 'overdue', title: 'Overdue task report', icon: 'alert-circle',
+    description: 'Every open task past its due date, oldest first, with assignee and days late.' },
+  { kind: 'teams', title: 'Team performance report', icon: 'bar-chart',
+    description: 'Team completion rates, workload, project participation and task status distribution.' },
+];
+
+async function downloadReport(kind, format) {
+  try {
+    const res = await fetch(`/api/v1/analytics/reports/${kind}/export?format=${format}`, {
+      headers: { Authorization: `Bearer ${getToken()}` },
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json?.error?.message || 'Export failed');
+    }
+    const blob = await res.blob();
+    const match = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = match ? match[1] : `${kind}-report.${format}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(link.href);
+  } catch (error) {
+    alert(error.message);
+  }
+}
+
+function renderReports() {
+  const content = document.getElementById('panel-reports');
+  content.innerHTML = `
+    ${canExport ? '' : '<div class="overload-banner" style="margin-bottom:16px">Your role does not include the <strong>report:export</strong> permission, so downloads are disabled.</div>'}
+    <div class="report-grid">
+      ${REPORTS.map((r) => `<div class="report-card">
+        <h4>${icon(r.icon, 16)} ${r.title}</h4>
+        <p>${r.description}</p>
+        <div class="report-actions">
+          <button class="btn btn-sm btn-secondary" ${canExport ? '' : 'disabled'} onclick="downloadReport('${r.kind}','csv')">${icon('download', 13)} CSV</button>
+          <button class="btn btn-sm btn-secondary" ${canExport ? '' : 'disabled'} onclick="downloadReport('${r.kind}','xls')">${icon('download', 13)} Excel</button>
+          <button class="btn btn-sm btn-secondary" ${canExport ? '' : 'disabled'} onclick="downloadReport('${r.kind}','pdf')">${icon('file-text', 13)} PDF</button>
+        </div>
+      </div>`).join('')}
+    </div>`;
+}
+
+// ── boot ────────────────────────────────────────────────────────────────────
+document.getElementById('page-content').innerHTML = `
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="overview">Overview</button>
+    <button class="tab-btn" data-tab="projects">Projects</button>
+    <button class="tab-btn" data-tab="employees">Employees</button>
+    ${canSeeTeams ? '<button class="tab-btn" data-tab="teams">Teams</button>' : ''}
+    <button class="tab-btn" data-tab="reports">Reports</button>
+  </div>
+  <div class="tab-panel" data-panel="overview" id="panel-overview"></div>
+  <div class="tab-panel" data-panel="projects" id="panel-projects" hidden></div>
+  <div class="tab-panel" data-panel="employees" id="panel-employees" hidden></div>
+  <div class="tab-panel" data-panel="teams" id="panel-teams" hidden></div>
+  <div class="tab-panel" data-panel="reports" id="panel-reports" hidden></div>`;
+
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => showTab(btn.dataset.tab));
+});
+renderReports();
+showTab('overview');
+</script>
+</body>
+</html>

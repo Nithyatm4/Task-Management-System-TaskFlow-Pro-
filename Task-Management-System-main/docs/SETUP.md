@@ -200,6 +200,26 @@ Expected output:
   assignments, deadline reminders, mentions, approvals and important project
   updates, with retry/backoff and deduplication.
 
+### Analytics and reporting (Phase 8)
+
+* `/pages/analytics.html` (sidebar → **Analytics**) has five tabs:
+  * **Overview** — organization dashboard: total/active/completed projects,
+    total/pending/overdue tasks, overall project performance and the task
+    status distribution.
+  * **Projects** — completion percentage, completed vs pending, delayed tasks,
+    average completion time and a 30-day completion trend per project, with
+    status/search filters and pagination.
+  * **Employees** — workload, completion rates, overdue assignments,
+    estimated vs actual hours and workload share. Users without an
+    organization-wide reporting permission see only their own row.
+  * **Teams** — team completion rates, workload, project participation and
+    task status distribution (managers and team leaders).
+  * **Reports** — five reports (projects, employee workload, timesheets,
+    overdue tasks, team performance), each downloadable as CSV, Excel or PDF.
+    Downloads need the `report:export` permission.
+* All analytics respect the existing role permissions: employees see their own
+  numbers, managers see the organization.
+
 Open <http://localhost:5000> and sign in with the seeded account.
 
 If the schema is missing the process exits with:

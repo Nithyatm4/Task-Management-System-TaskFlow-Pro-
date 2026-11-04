@@ -1,4 +1,4 @@
-# TaskFlow Pro — API Reference (v1, Phases 1–7)
+# TaskFlow Pro — API Reference (v1, Phases 1–8)
 
 Base URL: `http://localhost:5000/api/v1`
 
@@ -904,6 +904,54 @@ Server → client events:
 Client → server events: only `ping`, which acks `{ ok: true, userId }`. There is
 deliberately no `join`, `subscribe` or data-read event, so a connected client
 cannot widen its own authorisation or pull arbitrary rows.
+
+---
+
+## Analytics and reporting (Phase 8)
+
+All paths below are authenticated. Every dataset is scoped twice: the route
+gate decides *whether* the caller may see analytics at all, and the service
+decides *which rows* are counted. A user holding only `report:read:own` sees
+their own numbers, never a colleague's.
+
+| Method | Path | Gate | Notes |
+|---|---|---|---|
+| GET | `/analytics/overview` | `report:read:own` | org dashboard: project totals, task totals, overdue, average project progress and the task status distribution |
+| GET | `/analytics/projects` | `report:read:own` | per-project completion %, completed/pending/delayed tasks, 30-day trend and average completion time; filters `status`, `department_id`, `manager_id`, `search`, `sort`, `direction`; paginated |
+| GET | `/analytics/employees` | `report:read:own` | workload, completion rate, overdue assignments, estimated vs actual hours and workload share; filters `department_id`, `team_id`, `search`, `from`/`to`; callers without a read-any permission are scoped to themselves |
+| GET | `/analytics/teams` | `team:read` + service gate (`report:read:any` or `time:read:any`) | per-team completion rate, workload, project participation and task status distribution |
+| GET | `/analytics/reports/:kind` | `report:read:own` | JSON report; `kind` ∈ `projects`, `employees`, `timesheets`, `overdue`, `teams`; filters `from`, `to`, `status`, `department_id`, `team_id`, `user_id` |
+| GET | `/analytics/reports/:kind/export` | `report:export` | file download; `?format=csv\|xls\|pdf`; same filters as the JSON report; capped at 1000 rows |
+
+Response shapes:
+
+```json
+// GET /analytics/overview
+{
+  "projects": { "total": 4, "active": 3, "completed": 1, "cancelled": 0 },
+  "tasks": { "total": 14, "pending": 9, "overdue": 2, "completed": 3 },
+  "performance": { "averageProgress": 37.5, "measuredProjects": 4,
+                   "fullyCompletedProjects": 1, "projectsWithOverdueTasks": 1 },
+  "statusDistribution": [{ "status": "todo", "count": 4 }],
+  "generatedAt": "2026-11-04T08:00:00.000Z"
+}
+
+// GET /analytics/reports/overdue → { kind, title, description, generatedAt,
+//   filters, columns: [{ key, label, numeric? }], rows: [ … ] }
+```
+
+Exports bypass the JSON envelope and stream a download:
+
+| Format | Content type | Notes |
+|---|---|---|
+| `csv` | `text/csv; charset=utf-8` | UTF-8 with BOM so Excel detects the encoding |
+| `xls` | `application/vnd.ms-excel` | SpreadsheetML 2003 XML — opens natively in Excel, LibreOffice and Google Sheets without extra dependencies |
+| `pdf` | `application/pdf` | minimal PDF 1.4 writer (Helvetica, paginated, page numbers) — no headless browser required |
+
+SQL notes: the analytics queries run over the Phase 2 reporting views
+(`v_project_progress`, `v_timesheet_summary`) using JOINs, GROUP BY, aggregate
+functions and scalar subqueries; every list is paginated or capped
+(`REPORT_ROW_LIMIT = 1000`). No new tables or views were added in Phase 8.
 
 ---
 
