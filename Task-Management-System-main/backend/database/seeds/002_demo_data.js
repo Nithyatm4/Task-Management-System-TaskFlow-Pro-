@@ -23,6 +23,7 @@ const bcrypt = require('bcryptjs');
 const config = require('../../config');
 const db = require('../../config/database');
 const logger = require('../../config/logger');
+const auditTrail = require('../../services/audit-trail.service');
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -505,18 +506,23 @@ async function main() {
     );
 
     // ── audit trail ─────────────────────────────────────────────────────────
+    // Written through the hash-chain service so the demo database verifies
+    // from the first record, exactly like production data.
     const audit = [
-      [admin.id, 'user.login', 'user', admin.id],
-      [ids.users.pm, 'project.created', 'project', ids.projects.portal],
-      [ids.users.pm, 'task.created', 'task', ids.tasks.authScreens],
-      [ids.users.dev1, 'task.status_changed', 'task', ids.tasks.revocation],
+      { actorId: admin.id, action: 'login', entityType: 'user', entityId: admin.id },
+      { actorId: ids.users.pm, action: 'project_created', entityType: 'project', entityId: ids.projects.portal },
+      { actorId: ids.users.pm, action: 'task_created', entityType: 'task', entityId: ids.tasks.authScreens },
+      {
+        actorId: ids.users.dev1,
+        action: 'task_status_changed',
+        entityType: 'task',
+        entityId: ids.tasks.revocation,
+        oldValues: { status: 'todo' },
+        newValues: { status: 'inprogress' },
+      },
     ];
-    for (const [userId, action, entityType, entityId] of audit) {
-      await db.execute(
-        `INSERT INTO audit_logs (user_id, action, entity_type, entity_id, request_id)
-         VALUES (?, ?, ?, ?, ?)`,
-        [userId, action, entityType, entityId, 'demo-seed']
-      );
+    for (const entry of audit) {
+      await auditTrail.record({ ...entry, req: null });
     }
   });
 

@@ -103,6 +103,51 @@ const listQuery = z.object({
   direction: z.enum(['asc', 'desc', 'ASC', 'DESC']).optional(),
 });
 
+// ── milestones (Phase 9) ────────────────────────────────────────────────────
+
+const milestoneParams = z.object({
+  id: z.coerce.number().int().positive(),
+  milestoneId: z.coerce.number().int().positive('A numeric milestone id is required'),
+});
+
+const milestoneApprovalParams = z.object({
+  id: z.coerce.number().int().positive(),
+  milestoneId: z.coerce.number().int().positive('A numeric milestone id is required'),
+  approvalId: z.coerce.number().int().positive('A numeric approval id is required'),
+});
+
+const milestoneCreate = z
+  .object({
+    name: z.string().trim().min(1, 'Milestone name is required').max(140),
+    description: nullableText(2000, 'Description must be at most 2000 characters').optional(),
+    due_date: nullableDate.optional(),
+  })
+  .strict();
+
+const milestoneUpdate = z
+  .object({
+    name: z.string().trim().min(1, 'Milestone name is required').max(140).optional(),
+    description: nullableText(2000, 'Description must be at most 2000 characters').optional(),
+    due_date: nullableDate.optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, {
+    message: 'Provide at least one field to update',
+  });
+
+const milestoneApprovalRequest = z
+  .object({
+    approver_id: nullableId.optional(),
+    request_note: nullableText(500, 'Note must be at most 500 characters').optional(),
+  })
+  .strict();
+
+const milestoneDecision = z
+  .object({
+    decision_note: nullableText(500, 'Note must be at most 500 characters').optional(),
+  })
+  .strict();
+
 module.exports = {
   idParam,
   memberParams,
@@ -110,6 +155,12 @@ module.exports = {
   updateBody,
   addMemberBody,
   listQuery,
+  milestoneParams,
+  milestoneApprovalParams,
+  milestoneCreate,
+  milestoneUpdate,
+  milestoneApprovalRequest,
+  milestoneDecision,
   STATUS,
   PRIORITY,
   PROJECT_ROLE,

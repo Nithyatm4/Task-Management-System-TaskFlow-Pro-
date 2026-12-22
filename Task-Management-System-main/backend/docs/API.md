@@ -1,4 +1,4 @@
-# TaskFlow Pro — API Reference (v1, Phases 1–8)
+# TaskFlow Pro — API Reference (v1, Phases 1–9)
 
 Base URL: `http://localhost:5000/api/v1`
 
@@ -662,6 +662,33 @@ excepted; only `system_admin` may appoint a `system_admin`).
 | GET | `/projects/:id/members` | `project:read:own` | rows include `projectRole`, `addedByName`, `joinedAt` |
 | POST | `/projects/:id/members` | `project:manage_members` | `{ user_id, project_role: manager\|lead\|member\|viewer }`; inactive/ghost → `400 INVALID_USER`; duplicate → `409 ALREADY_MEMBER`; a second `manager` role → `400` (use manager reassignment) |
 | DELETE | `/projects/:id/members/:userId` | `project:manage_members` | the current manager cannot be removed → `400 CANNOT_REMOVE_MANAGER` |
+| GET | `/projects/:id/milestones` | `project:read:own` | milestones with `status`, `dueDate`, `approvalCount` and `pendingApprovalId`; non-members get `404` |
+| POST | `/projects/:id/milestones` | `project:update:*` | `{ name, description?, due_date? }`; created as `open`; `201` |
+| PATCH | `/projects/:id/milestones/:milestoneId` | `project:update:*` | partial `{ name?, description?, due_date? }`; status is **not** accepted |
+| DELETE | `/projects/:id/milestones/:milestoneId` | `project:update:*` | hard delete; returns `{ deleted: true }` |
+| POST | `/projects/:id/milestones/:milestoneId/approvals` | `approval:request` + project update access | `{ approver_id?, request_note? }`; default chain manager → creator → admin, skipping the requester/inactive/unauthorised candidates; `409 APPROVAL_PENDING`, `400 SELF_APPROVAL_NOT_ALLOWED`, `APPROVER_NOT_AUTHORIZED`, `APPROVER_REQUIRED` |
+| POST | `/projects/:id/milestones/:milestoneId/approvals/:approvalId/approve` | `approval:decide` | `{ decision_note? }`; only the nominated approver (`403 NOT_APPROVER`); sets the milestone to `completed` |
+| POST | `/projects/:id/milestones/:milestoneId/approvals/:approvalId/reject` | `approval:decide` | same guards; sets the milestone to `rejected`, which may be resubmitted |
+
+Milestone shape:
+
+```json
+{
+  "id": 7, "projectId": 1, "name": "Design sign-off", "description": null,
+  "dueDate": "2026-12-01", "status": "open", "completedAt": null,
+  "createdByName": "Priya Menon", "approvalCount": 0, "pendingApprovalId": null,
+  "createdAt": "2026-11-26T12:00:00.000Z", "updatedAt": "2026-11-26T12:00:00.000Z"
+}
+```
+
+Statuses: `open` → `pending_approval` → `completed` (approved) or `rejected`
+(may be resubmitted). Completion is never accepted directly from a client.
+
+Side effects: notification to the approver on request and to the requester on
+decision, a `project:updated` realtime event, activity-log entries, and
+hash-chained audit actions (`milestone_created`, `milestone_updated`,
+`milestone_deleted`, `milestone_approval_requested`,
+`milestone_approval_approved`, `milestone_approval_rejected`).
 
 Related: the **Tasks** module accepts `project_id` on create/update and on the
 list filter (`GET /tasks?project_id=…`), so project detail pages read project
@@ -860,10 +887,11 @@ Approval row shape:
 ```
 
 Side effects: `approval_request` notification to the approver,
-`approval_result` notification to the requester, audit entries
-(`approval_requested` / `approval_approved` / `approval_rejected`) and a
-`task:updated` realtime event with `action: approval_requested` or
-`approval_decided`.
+`approval_result` notification to the requester, activity entries
+(`approval_requested` / `approval_approved` / `approval_rejected`),
+hash-chained audit actions (`task_approval_requested`,
+`task_approval_approved`, `task_approval_rejected`) and a `task:updated`
+realtime event with `action: approval_requested` or `approval_decided`.
 
 ### Legacy notification paths
 
@@ -904,6 +932,35 @@ Server → client events:
 Client → server events: only `ping`, which acks `{ ok: true, userId }`. There is
 deliberately no `join`, `subscribe` or data-read event, so a connected client
 cannot widen its own authorisation or pull arbitrary rows.
+
+---
+
+## Approvals and audit (Phase 9)
+
+The audit trail is append-only. `audit_logs` rows carry `prev_hash` and a
+SHA-256 `record_hash`; `GET /audit/verify` recomputes the chain. Two grants
+matter: `audit:read` (system administrator and organization manager only) opens
+the governance log, summary and verification; `approval:decide` additionally
+opens the unified approval history, so a project manager can review decisions
+without seeing the governance log.
+
+| Method | Path | Gate | Notes |
+|---|---|---|---|
+| GET | `/audit/logs` | `audit:read` | `page`, `limit` (max 100), `actor_id`, `entity_type`, `entity_id`, `action`, `from`, `to` (`YYYY-MM-DD`, inclusive days). Newest first; each row includes `oldValues`, `newValues`, `recordHash`, `prevHash`, `requestId` and IP/user-agent |
+| GET | `/audit/summary` | `audit:read` | `from`, `to`; returns `{ total, byAction[], adminActions[], topActors[] }` |
+| GET | `/audit/verify` | `audit:read` | recomputes the chain and returns `{ valid, checked, legacy, brokenAt, verifiedAt }`; `brokenAt` is the first inconsistent row id |
+| GET | `/audit/approvals` | `audit:read` **or** `approval:decide` | `page`, `limit`, `entity_type`, `status`, `requested_by`, `approver_id`, `from`, `to`; unified history with an `entityLabel` |
+
+Log `entity_type` values: `task`, `project`, `project_milestone`, `user`, `team`,
+`department`, `timesheet`, `time_entry`, `session`, `comment`, `attachment`.
+Approval history accepts `task`, `project`, `project_milestone` and
+`timesheet`. Rows written before the hash chain existed have a NULL
+`record_hash`: they are reported as `legacy` and skipped by verification rather
+than treated as tampering.
+
+Coverage added in Phase 9: task create/update/reassign/deadline/status/delete,
+task approval request/decision, the milestone lifecycle and an explicit
+`user_role_changed` action.
 
 ---
 

@@ -66,10 +66,12 @@ npm run db:migrate
 ```
 
 Creates the database **file** if it does not exist, applies every migration
-(`001`–`006`), and records it in a `schema_migrations` ledger. Safe to re-run and
+(`001`–`007`), and records it in a `schema_migrations` ledger. Safe to re-run and
 safe on an existing file.
 
-The result is 29 tables, 5 reporting views and 20 triggers.
+The result is 30 tables, 5 reporting views and 20 triggers. Migration `007`
+adds `project_milestones` for Phase 9; milestone approvals reuse the existing
+`task_approvals` table.
 
 ## 4. Seed
 
@@ -110,7 +112,7 @@ Expected output:
   listening     http://localhost:5000  (port 5000)
   database      SQLite 3.51.2  ·  taskflow.sqlite
   file          …\Task-Management-System-main\data\taskflow.sqlite
-  schema        29 tables  ·  6 ms
+  schema        30 tables  ·  6 ms
   uploads       …\Task-Management-System-main\uploads
   e-mail        disabled (in-app notifications only)
   realtime      Socket.IO /socket.io
@@ -219,6 +221,30 @@ Expected output:
     Downloads need the `report:export` permission.
 * All analytics respect the existing role permissions: employees see their own
   numbers, managers see the organization.
+
+### Approvals and audit (Phase 9)
+
+* The project detail page (`/pages/project-detail.html?id=…`) now has a
+  **Milestones** card. Project managers create milestones and request sign-off;
+  the nominated approver approves or rejects with a note; a rejected milestone
+  can be resubmitted. Completion is never set directly — the status changes to
+  `completed` only when the approval is approved.
+* Default approver chain: project manager → project creator → active
+  administrator. Self-approval is refused. Only the nominated approver may
+  decide, even if another user holds `approval:decide`.
+* `/pages/audit.html` (sidebar → **Admin** → **Audit & Approvals**) is gated by
+  `audit:read` (system administrators and organization managers):
+  * **Audit log** — filter by action, entity type, actor id, entity id and date;
+    each row shows old/new values and its chain hash. **Verify integrity**
+    recomputes the SHA-256 chain and reports any broken record.
+  * **Approvals** — unified history for tasks, projects, milestones and
+    timesheets, filterable by entity, status and date. Project managers with
+    `approval:decide` can open this tab without seeing the governance log.
+  * **Summary** — total events, privileged-event counts, events by action, top
+    actors and their roles for a date range.
+* Task create/update/reassign/deadline/delete, task approvals, milestone
+  lifecycle and explicit role changes are all written to the hash-chained
+  `audit_logs` trail in addition to the human-readable activity feed.
 
 Open <http://localhost:5000> and sign in with the seeded account.
 

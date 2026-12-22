@@ -612,6 +612,61 @@ async function notifyApprovalResult({ task, requester, approver, approved, note,
   }
 }
 
+/** A project milestone completion was requested for approval (Phase 9). */
+async function notifyMilestoneApprovalRequest({ milestone, project, requester, approver, note, approvalId }) {
+  if (!approver || Number(approver.id) === Number(requester.id)) return;
+
+  await create({
+    userId: approver.id,
+    message: `${requester.name} requested your approval for milestone "${milestone.name}" on "${project.name}".`,
+    type: TYPES.APPROVAL_REQUEST,
+    entityType: 'approval',
+    entityId: approvalId,
+    dedupeKey: `approval_request:${approvalId}`,
+  });
+
+  if (await emailAllowed(approver.id, TYPES.APPROVAL_REQUEST)) {
+    sendEmail(
+      emailService.sendApprovalRequestEmail({
+        to: approver.email,
+        approverName: approver.name,
+        requesterName: requester.name,
+        task: { id: `milestone-${milestone.id}`, title: `Milestone: ${milestone.name} (${project.name})` },
+        note,
+      }),
+      'approval_request'
+    );
+  }
+}
+
+/** The milestone approval was decided (Phase 9). */
+async function notifyMilestoneApprovalResult({ milestone, project, requester, approver, approved, note, approvalId }) {
+  if (!requester) return;
+
+  await create({
+    userId: requester.id,
+    message: `${approver.name} ${approved ? 'approved' : 'rejected'} the completion of milestone "${milestone.name}" on "${project.name}".`,
+    type: TYPES.APPROVAL_RESULT,
+    entityType: 'approval',
+    entityId: approvalId,
+    dedupeKey: `approval_result:${approvalId}`,
+  });
+
+  if (await emailAllowed(requester.id, TYPES.APPROVAL_RESULT)) {
+    sendEmail(
+      emailService.sendApprovalResultEmail({
+        to: requester.email,
+        userName: requester.name,
+        task: { id: `milestone-${milestone.id}`, title: `Milestone: ${milestone.name} (${project.name})` },
+        approved,
+        note,
+        decidedByName: approver.name,
+      }),
+      'approval_result'
+    );
+  }
+}
+
 /**
  * Notify project members (or an explicit recipient list) about an important
  * project update. Called only for changes worth an interruption: status,
@@ -673,5 +728,7 @@ module.exports = {
   notifyDeadlineChanged,
   notifyApprovalRequest,
   notifyApprovalResult,
+  notifyMilestoneApprovalRequest,
+  notifyMilestoneApprovalResult,
   notifyProjectUpdate,
 };

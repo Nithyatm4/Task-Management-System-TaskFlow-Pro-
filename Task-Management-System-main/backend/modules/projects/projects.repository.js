@@ -357,4 +357,141 @@ module.exports = {
   isMember,
   stats,
   upcomingDeadlines,
+
+  // milestones (Phase 9)
+  listMilestones,
+  findMilestone,
+  createMilestone,
+  updateMilestone,
+  deleteMilestone,
+  setMilestoneStatus,
+  findMilestoneApproval,
+  listMilestoneApprovals,
+  createMilestoneApproval,
+  decideMilestoneApproval,
 };
+
+// ── milestones (Phase 9) ────────────────────────────────────────────────────
+
+const MILESTONE_SELECT = `
+  SELECT m.id, m.project_id, m.name, m.description, m.due_date, m.status,
+         m.completed_at, m.created_by, m.created_at, m.updated_at,
+         u.name AS created_by_name,
+         (SELECT COUNT(*) FROM task_approvals ta
+           WHERE ta.entity_type = 'project_milestone' AND ta.entity_id = m.id) AS approval_count,
+         (SELECT ta.id FROM task_approvals ta
+           WHERE ta.entity_type = 'project_milestone' AND ta.entity_id = m.id
+             AND ta.status = 'pending'
+           ORDER BY ta.created_at DESC, ta.id DESC LIMIT 1) AS pending_approval_id
+    FROM project_milestones m
+    LEFT JOIN users u ON u.id = m.created_by`;
+
+const APPROVAL_SELECT = `
+  SELECT ta.id, ta.entity_type, ta.entity_id, ta.requested_by, ta.approver_id,
+         ta.status, ta.request_note, ta.decision_note, ta.decided_at,
+         ta.created_at, ta.updated_at,
+         ru.name AS requested_by_name, au.name AS approver_name
+    FROM task_approvals ta
+    JOIN users ru ON ru.id = ta.requested_by
+    LEFT JOIN users au ON au.id = ta.approver_id`;
+
+async function listMilestones(projectId) {
+  return db.query(
+    `${MILESTONE_SELECT}
+      WHERE m.project_id = ?
+      ORDER BY m.due_date ASC, m.id ASC`,
+    [projectId]
+  );
+}
+
+async function findMilestone(id) {
+  return db.queryOne(`${MILESTONE_SELECT} WHERE m.id = ? LIMIT 1`, [id]);
+}
+
+async function createMilestone({ projectId, name, description, dueDate, createdBy }) {
+  const { insertId } = await db.execute(
+    `INSERT INTO project_milestones (project_id, name, description, due_date, created_by)
+     VALUES (?, ?, ?, ?, ?)`,
+    [projectId, name, description ?? null, dueDate ?? null, createdBy]
+  );
+  return insertId;
+}
+
+async function updateMilestone(id, fields) {
+  const sets = [];
+  const params = [];
+  if (fields.name !== undefined) { sets.push('name = ?'); params.push(fields.name); }
+  if (fields.description !== undefined) { sets.push('description = ?'); params.push(fields.description); }
+  if (fields.due_date !== undefined) { sets.push('due_date = ?'); params.push(fields.due_date); }
+  if (!sets.length) return false;
+  sets.push("updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')");
+  params.push(id);
+  const { affectedRows } = await db.execute(
+    `UPDATE project_milestones SET ${sets.join(', ')} WHERE id = ?`,
+    params
+  );
+  return affectedRows > 0;
+}
+
+async function deleteMilestone(id) {
+  const { affectedRows } = await db.execute(
+    'DELETE FROM project_milestones WHERE id = ?',
+    [id]
+  );
+  return affectedRows > 0;
+}
+
+/** Status transitions. `completed` also stamps `completed_at`. */
+async function setMilestoneStatus(id, status, { completedAt = null } = {}) {
+  const { affectedRows } = await db.execute(
+    `UPDATE project_milestones
+        SET status = ?,
+            completed_at = ?,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE id = ?`,
+    [status, status === 'completed' ? (completedAt || new Date().toISOString()) : null, id]
+  );
+  return affectedRows > 0;
+}
+
+async function findMilestoneApproval(milestoneId, approvalId) {
+  return db.queryOne(
+    `${APPROVAL_SELECT}
+      WHERE ta.id = ? AND ta.entity_type = 'project_milestone' AND ta.entity_id = ?
+      LIMIT 1`,
+    [approvalId, milestoneId]
+  );
+}
+
+async function listMilestoneApprovals(milestoneId) {
+  return db.query(
+    `${APPROVAL_SELECT}
+      WHERE ta.entity_type = 'project_milestone' AND ta.entity_id = ?
+      ORDER BY CASE WHEN ta.status = 'pending' THEN 0 ELSE 1 END,
+               ta.created_at DESC, ta.id DESC`,
+    [milestoneId]
+  );
+}
+
+async function createMilestoneApproval({ milestoneId, requestedBy, approverId, note }) {
+  const { insertId } = await db.execute(
+    `INSERT INTO task_approvals
+       (entity_type, entity_id, requested_by, approver_id, status, request_note)
+     VALUES ('project_milestone', ?, ?, ?, 'pending', ?)`,
+    [milestoneId, requestedBy, approverId, note ?? null]
+  );
+  return insertId;
+}
+
+async function decideMilestoneApproval({ approvalId, status, decisionNote }) {
+  const { affectedRows } = await db.execute(
+    `UPDATE task_approvals
+        SET status = ?,
+            decision_note = ?,
+            decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE id = ? AND status = 'pending'`,
+    [status, decisionNote ?? null, approvalId]
+  );
+  return affectedRows > 0;
+}

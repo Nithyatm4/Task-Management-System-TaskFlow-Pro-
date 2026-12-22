@@ -1,4 +1,4 @@
-﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-8)
+﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-9)
 
 ## 1. Shape
 
@@ -27,6 +27,7 @@ backend/
 â”‚   â”œâ”€â”€ time/                     timers, timesheets, workload, reports
 â”‚   â”œâ”€â”€ notifications/            in-app notifications
 â”‚   â”œâ”€â”€ analytics/                org/project/employee/team analytics + reports
+â”‚   â”œâ”€â”€ audit/                    governance log, approval history, chain verification
 â”‚   â””â”€â”€ health/                   liveness + readiness
 │
 â”œâ”€â”€ middleware/
@@ -43,6 +44,7 @@ backend/
 â”‚   â”œâ”€â”€ migrations/               001â€“005 (schema/rules/views/audit) +
 â”‚   â”‚                             006 auth hardening (sessions tokens,
 â”‚   â”‚                             password_reset_tokens, canonical roles)
+â”‚   â”‚                             007 Phase 9 milestones (project_milestones)
 â”‚   â”œâ”€â”€ seeds/                    001 reference data, 002 demo data
 â”‚   â”œâ”€â”€ migrate.js                idempotent runner, FK-safe rebuilds
 â”‚   â”œâ”€â”€ seed.js                   initial administrator
@@ -125,6 +127,10 @@ enforced by triggers, so every future caller inherits them. Full documentation:
 Phase 2 is additive for the running application: legacy role values
 (`admin`, `task_manager`) and the legacy `done` status remain valid, with the
 mapping recorded in `roles.legacy_code` for Phase 3/5 to consume.
+
+Phase 9 adds exactly one table, `project_milestones` (30 tables total). Its
+approvals reuse `task_approvals`, whose `entity_type` constraint already accepts
+`project_milestone`, so no approval schema was duplicated.
 
 ## 2. Request pipeline
 
@@ -303,6 +309,47 @@ natively in Excel/LibreOffice without a ZIP container) and a minimal PDF 1.4
 writer with pagination and page numbers. One report definition
 (`columns` + display-ready `rows`) feeds JSON, CSV, Excel and PDF, so the four
 outputs can never disagree.
+
+### Approvals and audit management (Phase 9)
+
+Two complementary records exist, and the UI never confuses them:
+
+- `activity_logs` — the human-readable Phase 1 feed written by
+  `services/audit.service.js` (actions such as `created`, `updated`,
+  `approval_requested`). This is what task/project timelines show.
+- `audit_logs` — the governance trail written by
+  `services/audit-trail.service.js`. Every row stores `prev_hash` and a SHA-256
+  `record_hash` over a canonical payload, forming an append-only chain that
+  `verifyChain()` recomputes. Database triggers reject UPDATE/DELETE, so the
+  only available tamper attempt is a direct file edit, which the chain detects.
+
+`modules/audit/` is read-only: `GET /audit/logs`, `/audit/summary`,
+`/audit/verify` require `audit:read` (system administrator and organization
+manager only). `GET /audit/approvals` additionally accepts `approval:decide`, so
+a project manager can review decisions without seeing the governance log. Date
+filters are inclusive calendar days expanded to UTC bounds in the service.
+
+Milestones (`modules/projects/`) follow a deliberate lifecycle:
+
+```
+open ──request──▶ pending_approval ──approve──▶ completed
+                         │
+                         └────reject──▶ rejected ──request──▶ pending_approval
+```
+
+Completion is never accepted from a client. The requester may not approve their
+own request; the default chain is project manager → project creator → active
+administrator, and candidates who are the requester, inactive or lack
+`approval:decide` are skipped rather than aborting the chain. An explicit
+`approver_id` is validated strictly. Only the nominated approver may decide,
+even if another caller holds `approval:decide`.
+
+Coverage was extended in Phase 9: task create/update/reassign/deadline/status/
+delete, task approval request/decision, milestone lifecycle, and an explicit
+`user_role_changed` action (in addition to the old/new values already captured
+by `user_updated`). Rows written before the chain existed (NULL `record_hash`)
+are reported separately by `verifyChain()` as `legacy` and skipped, so old
+databases do not appear tampered with.
 
 
 ## 6. Validation

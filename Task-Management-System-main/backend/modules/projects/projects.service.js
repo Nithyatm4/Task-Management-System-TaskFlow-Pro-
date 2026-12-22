@@ -499,10 +499,400 @@ async function removeMember(id, userId, caller, req) {
   return { projectId: Number(id), userId: Number(userId), removed: true };
 }
 
+// ── milestones (Phase 9) ────────────────────────────────────────────────────
+
+const MILESTONE_STATUSES = ['open', 'pending_approval', 'completed', 'rejected'];
+
+function toMilestone(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    projectId: Number(row.project_id),
+    name: row.name,
+    description: row.description ?? null,
+    dueDate: row.due_date ?? null,
+    status: row.status,
+    completedAt: row.completed_at ?? null,
+    createdByName: row.created_by_name ?? null,
+    approvalCount: Number(row.approval_count || 0),
+    pendingApprovalId: row.pending_approval_id ? Number(row.pending_approval_id) : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toMilestoneApproval(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    entityType: row.entity_type,
+    entityId: Number(row.entity_id),
+    requestedBy: Number(row.requested_by),
+    requestedByName: row.requested_by_name,
+    approverId: row.approver_id ? Number(row.approver_id) : null,
+    approverName: row.approver_name ?? null,
+    status: row.status,
+    requestNote: row.request_note ?? null,
+    decisionNote: row.decision_note ?? null,
+    decidedAt: row.decided_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function assertMilestoneAccess(milestoneId, caller) {
+  const milestone = await repository.findMilestone(milestoneId);
+  if (!milestone) throw ApiError.notFound('Milestone', 'MILESTONE_NOT_FOUND');
+  const project = await repository.findById(milestone.project_id);
+  if (!project) throw ApiError.notFound('Project', 'PROJECT_NOT_FOUND');
+
+  // Same read rule as getProject: read:any, or manager/member (404, not 403,
+  // so the project's existence is not leaked).
+  const readAny = await permissionService.check(caller, 'project:read:any');
+  if (!readAny) {
+    const allowed = Number(project.manager_id) === Number(caller.id)
+      || (await repository.isMember(project.id, Number(caller.id)));
+    if (!allowed) throw ApiError.notFound('Milestone', 'MILESTONE_NOT_FOUND');
+  }
+  return { milestone, project };
+}
+
+/** An active user who may decide approvals and is not the requester. */
+async function eligibleApprover(userId, requestedBy) {
+  if (userId === null || userId === undefined) return null;
+  const row = await db.queryOne(
+    'SELECT id, name, email, role, is_active FROM users WHERE id = ? LIMIT 1',
+    [userId]
+  );
+  if (!row || !Number(row.is_active)) return null;
+  if (Number(row.id) === Number(requestedBy.id)) return null;
+  if (!(await permissionService.check(row, 'approval:decide'))) return null;
+  return row;
+}
+
+/**
+ * Default approver chain: project manager → project creator → active admin.
+ *
+ * A candidate who is the requester, inactive or lacks `approval:decide` is
+ * skipped rather than aborting the chain, so a project manager can request
+ * sign-off on their own project and the creator or an administrator decides.
+ * An explicitly supplied `approver_id` is still validated strictly.
+ */
+async function resolveMilestoneApprover(project, requestedBy, approverId) {
+  if (approverId !== null && approverId !== undefined) {
+    const candidate = await db.queryOne(
+      'SELECT id, name, email, role, is_active FROM users WHERE id = ? LIMIT 1',
+      [approverId]
+    );
+    if (!candidate) {
+      throw ApiError.badRequest('The selected approver does not exist', undefined, 'INVALID_USER');
+    }
+    if (!Number(candidate.is_active)) {
+      throw ApiError.badRequest('The selected approver is inactive', undefined, 'INACTIVE_USER');
+    }
+    if (Number(candidate.id) === Number(requestedBy.id)) {
+      throw ApiError.badRequest(
+        'You cannot request approval from yourself',
+        undefined,
+        'SELF_APPROVAL_NOT_ALLOWED'
+      );
+    }
+    if (!(await permissionService.check(candidate, 'approval:decide'))) {
+      throw ApiError.badRequest(
+        'The selected approver does not have approval:decide permission',
+        undefined,
+        'APPROVER_NOT_AUTHORIZED'
+      );
+    }
+    return candidate;
+  }
+
+  const chain = [...new Set([project.manager_id, project.created_by].filter(Boolean))];
+  for (const userId of chain) {
+    const candidate = await eligibleApprover(userId, requestedBy);
+    if (candidate) return candidate;
+  }
+
+  const admins = await db.query(
+    `SELECT id, name, email, role, is_active
+       FROM users
+      WHERE is_active = 1 AND role IN ('system_admin', 'admin') AND id <> ?
+      ORDER BY id ASC`,
+    [requestedBy.id]
+  );
+  for (const candidate of admins) {
+    if (await permissionService.check(candidate, 'approval:decide')) return candidate;
+  }
+
+  throw ApiError.badRequest(
+    'No active approver is available; provide approver_id',
+    undefined,
+    'APPROVER_REQUIRED'
+  );
+}
+
+async function listMilestones(projectId, caller) {
+  const project = await repository.findById(projectId);
+  if (!project) throw ApiError.notFound('Project', 'PROJECT_NOT_FOUND');
+  const readAny = await permissionService.check(caller, 'project:read:any');
+  if (!readAny) {
+    const allowed = Number(project.manager_id) === Number(caller.id)
+      || (await repository.isMember(project.id, Number(caller.id)));
+    if (!allowed) throw ApiError.notFound('Project', 'PROJECT_NOT_FOUND');
+  }
+  const rows = await repository.listMilestones(projectId);
+  return rows.map(toMilestone);
+}
+
+async function createMilestone(projectId, body, caller, req) {
+  const project = await repository.findById(projectId);
+  if (!project) throw ApiError.notFound('Project', 'PROJECT_NOT_FOUND');
+  await assertProjectUpdateAccess(project, caller);
+
+  const milestoneId = await repository.createMilestone({
+    projectId: Number(projectId),
+    name: body.name,
+    description: body.description ?? null,
+    dueDate: body.due_date ?? null,
+    createdBy: caller.id,
+  });
+
+  await auditTrail.record({
+    actorId: Number(caller.id),
+    action: 'milestone_created',
+    entityType: 'project_milestone',
+    entityId: Number(milestoneId),
+    newValues: { projectId: Number(projectId), name: body.name, dueDate: body.due_date ?? null },
+    req,
+  });
+  await audit.record({
+    userId: caller.id,
+    action: audit.ACTIONS.MILESTONE_CREATED,
+    description: `Milestone "${body.name}" created on project ${project.name}`,
+  });
+
+  realtime.emitToProject(Number(projectId), 'project:updated', {
+    action: 'milestone_created',
+    milestoneId: Number(milestoneId),
+    actorId: caller.id,
+  });
+
+  return toMilestone(await repository.findMilestone(milestoneId));
+}
+
+async function updateMilestone(projectId, milestoneId, body, caller, req) {
+  const { milestone, project } = await assertMilestoneAccess(milestoneId, caller);
+  if (Number(milestone.project_id) !== Number(projectId)) {
+    throw ApiError.notFound('Milestone', 'MILESTONE_NOT_FOUND');
+  }
+  await assertProjectUpdateAccess(project, caller);
+
+  await repository.updateMilestone(milestoneId, {
+    name: body.name,
+    description: body.description,
+    due_date: body.due_date,
+  });
+
+  await auditTrail.record({
+    actorId: Number(caller.id),
+    action: 'milestone_updated',
+    entityType: 'project_milestone',
+    entityId: Number(milestoneId),
+    oldValues: { name: milestone.name, description: milestone.description, dueDate: milestone.due_date },
+    newValues: {
+      name: body.name ?? milestone.name,
+      description: body.description ?? milestone.description,
+      dueDate: body.due_date ?? milestone.due_date,
+    },
+    req,
+  });
+  await audit.record({
+    userId: caller.id,
+    action: audit.ACTIONS.MILESTONE_UPDATED,
+    description: `Milestone "${milestone.name}" updated on project ${project.name}`,
+  });
+
+  realtime.emitToProject(Number(projectId), 'project:updated', {
+    action: 'milestone_updated',
+    milestoneId: Number(milestoneId),
+    actorId: caller.id,
+  });
+
+  return toMilestone(await repository.findMilestone(milestoneId));
+}
+
+async function deleteMilestone(projectId, milestoneId, caller, req) {
+  const { milestone, project } = await assertMilestoneAccess(milestoneId, caller);
+  if (Number(milestone.project_id) !== Number(projectId)) {
+    throw ApiError.notFound('Milestone', 'MILESTONE_NOT_FOUND');
+  }
+  await assertProjectUpdateAccess(project, caller);
+
+  await repository.deleteMilestone(milestoneId);
+
+  await auditTrail.record({
+    actorId: Number(caller.id),
+    action: 'milestone_deleted',
+    entityType: 'project_milestone',
+    entityId: Number(milestoneId),
+    oldValues: { projectId: Number(projectId), name: milestone.name, status: milestone.status },
+    req,
+  });
+  await audit.record({
+    userId: caller.id,
+    action: audit.ACTIONS.MILESTONE_DELETED,
+    description: `Milestone "${milestone.name}" deleted from project ${project.name}`,
+  });
+
+  realtime.emitToProject(Number(projectId), 'project:updated', {
+    action: 'milestone_deleted',
+    milestoneId: Number(milestoneId),
+    actorId: caller.id,
+  });
+
+  return { projectId: Number(projectId), milestoneId: Number(milestoneId), deleted: true };
+}
+
+async function requestMilestoneApproval(projectId, milestoneId, input, caller, req) {
+  const { milestone, project } = await assertMilestoneAccess(milestoneId, caller);
+  if (Number(milestone.project_id) !== Number(projectId)) {
+    throw ApiError.notFound('Milestone', 'MILESTONE_NOT_FOUND');
+  }
+  await assertProjectUpdateAccess(project, caller);
+  if (milestone.status === 'completed') {
+    throw ApiError.conflict('This milestone is already completed', 'MILESTONE_COMPLETED');
+  }
+  if (milestone.pending_approval_id) {
+    throw ApiError.conflict('This milestone already has a pending approval request', 'APPROVAL_PENDING');
+  }
+
+  const approver = await resolveMilestoneApprover(project, caller, input.approver_id);
+  const approvalId = await repository.createMilestoneApproval({
+    milestoneId: Number(milestoneId),
+    requestedBy: caller.id,
+    approverId: approver.id,
+    note: input.request_note ?? null,
+  });
+  await repository.setMilestoneStatus(milestoneId, 'pending_approval');
+
+  await auditTrail.record({
+    actorId: Number(caller.id),
+    action: 'milestone_approval_requested',
+    entityType: 'project_milestone',
+    entityId: Number(milestoneId),
+    newValues: { approvalId: Number(approvalId), approverId: approver.id, status: 'pending_approval' },
+    req,
+  });
+  await audit.record({
+    userId: caller.id,
+    action: audit.ACTIONS.APPROVAL_REQUESTED,
+    description: `Milestone approval requested from ${approver.name} for "${milestone.name}"`,
+  });
+
+  await notifications.notifyMilestoneApprovalRequest({
+    milestone: toMilestone(await repository.findMilestone(milestoneId)),
+    project: toProject(project),
+    requester: caller,
+    approver,
+    note: input.request_note ?? null,
+    approvalId,
+  });
+
+  realtime.emitToProject(Number(projectId), 'project:updated', {
+    action: 'milestone_approval_requested',
+    milestoneId: Number(milestoneId),
+    approvalId: Number(approvalId),
+    actorId: caller.id,
+  });
+
+  return toMilestoneApproval(
+    await repository.findMilestoneApproval(milestoneId, approvalId)
+  );
+}
+
+async function decideMilestoneApproval(projectId, milestoneId, approvalId, decision, note, caller, req) {
+  const { milestone, project } = await assertMilestoneAccess(milestoneId, caller);
+  if (Number(milestone.project_id) !== Number(projectId)) {
+    throw ApiError.notFound('Milestone', 'MILESTONE_NOT_FOUND');
+  }
+
+  const approval = await repository.findMilestoneApproval(milestoneId, approvalId);
+  if (!approval) throw ApiError.notFound('Approval', 'APPROVAL_NOT_FOUND');
+  if (approval.status !== 'pending') {
+    throw ApiError.conflict('This approval has already been decided', 'INVALID_APPROVAL_STATE');
+  }
+  if (Number(approval.approver_id) !== Number(caller.id)) {
+    throw ApiError.forbidden('Only the nominated approver can decide this request', 'NOT_APPROVER');
+  }
+
+  const status = decision === 'approve' ? 'approved' : 'rejected';
+  const changed = await repository.decideMilestoneApproval({
+    approvalId,
+    status,
+    decisionNote: note ?? null,
+  });
+  if (!changed) {
+    throw ApiError.conflict('This approval has already been decided', 'INVALID_APPROVAL_STATE');
+  }
+
+  await repository.setMilestoneStatus(
+    milestoneId,
+    status === 'approved' ? 'completed' : 'rejected'
+  );
+
+  const requester = await db.queryOne(
+    'SELECT id, name, email FROM users WHERE id = ? LIMIT 1',
+    [approval.requested_by]
+  );
+
+  await auditTrail.record({
+    actorId: Number(caller.id),
+    action: status === 'approved' ? 'milestone_approval_approved' : 'milestone_approval_rejected',
+    entityType: 'project_milestone',
+    entityId: Number(milestoneId),
+    oldValues: { status: 'pending_approval' },
+    newValues: {
+      approvalId: Number(approvalId),
+      approvalStatus: status,
+      milestoneStatus: status === 'approved' ? 'completed' : 'rejected',
+      decisionNote: note ?? null,
+    },
+    req,
+  });
+  await audit.record({
+    userId: caller.id,
+    action: status === 'approved' ? audit.ACTIONS.APPROVAL_APPROVED : audit.ACTIONS.APPROVAL_REJECTED,
+    description: `Milestone "${milestone.name}" approval ${status}`,
+  });
+
+  if (requester) {
+    await notifications.notifyMilestoneApprovalResult({
+      milestone: toMilestone(await repository.findMilestone(milestoneId)),
+      project: toProject(project),
+      requester,
+      approver: caller,
+      approved: status === 'approved',
+      note: note ?? null,
+      approvalId,
+    });
+  }
+
+  realtime.emitToProject(Number(projectId), 'project:updated', {
+    action: 'milestone_approval_decided',
+    milestoneId: Number(milestoneId),
+    approvalId: Number(approvalId),
+    status,
+    actorId: caller.id,
+  });
+
+  return toMilestoneApproval(await repository.findMilestoneApproval(milestoneId, approvalId));
+}
+
 module.exports = {
   STATUSES,
   PRIORITIES,
   PROJECT_ROLES,
+  MILESTONE_STATUSES,
   toProject,
   toMember,
   toLegacyProject,
@@ -517,4 +907,10 @@ module.exports = {
   removeMember,
   stats: () => repository.stats(),
   upcomingDeadlines: (days, limit) => repository.upcomingDeadlines(days, limit),
+  listMilestones,
+  createMilestone,
+  updateMilestone,
+  deleteMilestone,
+  requestMilestoneApproval,
+  decideMilestoneApproval,
 };

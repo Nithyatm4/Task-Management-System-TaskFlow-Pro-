@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Audit &amp; Approvals – TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/analytics.css" />
+  <link rel="stylesheet" href="/assets/css/audit.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script>
+requireAuth();
+enforceMustChangePassword();
+
+const canAudit = hasPermission('audit:read');
+const canApprovals = canAudit || hasPermission('approval:decide');
+if (!canAudit && !canApprovals) {
+  window.location.href = '/pages/dashboard.html';
+}
+
+renderLayout(
+  'Audit & Approvals',
+  'Tamper-evident activity trail and approval history',
+  'audit'
+);
+
+const ENTITY_TYPES = [
+  'task', 'project', 'project_milestone', 'user', 'team', 'department',
+  'timesheet', 'time_entry', 'session', 'comment', 'attachment',
+];
+const APPROVAL_ENTITY_TYPES = ['task', 'project', 'project_milestone', 'timesheet'];
+const APPROVAL_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'];
+
+const state = { tab: null, logPage: 1, approvalPage: 1 };
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+function fmt(value) {
+  return Number(value || 0).toLocaleString();
+}
+function fmtDate(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+function val(id) {
+  const el = document.getElementById(id);
+  return el ? el.value.trim() : '';
+}
+function queryString(params) {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== '' && value !== null && value !== undefined) search.set(key, value);
+  });
+  return search.toString();
+}
+function optionList(values, placeholder) {
+  return `<option value="">${esc(placeholder)}</option>` +
+    values.map((value) => `<option value="${esc(value)}">${esc(value.replace(/_/g, ' '))}</option>`).join('');
+}
+function pager(id, page, total, limit) {
+  const pages = Math.max(1, Math.ceil(total / limit));
+  return `<div class="pager">
+    <span class="pager-info">${fmt(total)} record${total === 1 ? '' : 's'} · page ${page} of ${pages}</span>
+    <button class="btn btn-sm btn-secondary" ${page <= 1 ? 'disabled' : ''} onclick="${id}(${page - 1})">${icon('chevron-left', 13)}</button>
+    <button class="btn btn-sm btn-secondary" ${page >= pages ? 'disabled' : ''} onclick="${id}(${page + 1})">${icon('chevron-right', 13)}</button>
+  </div>`;
+}
+
+/** apiV1 discards `meta`, which paginated lists need — read the envelope. */
+async function fetchEnvelope(path) {
+  const res = await fetch('/api/v1' + path, {
+    headers: { Authorization: `Bearer ${getToken()}` },
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json?.error?.message || 'Request failed');
+  return { data: json.data, meta: json.meta || {} };
+}
+
+function statusBadge(status) {
+  const cls = status === 'approved' ? 'badge-done'
+    : status === 'rejected' ? 'badge-high'
+      : status === 'pending' ? 'badge-medium' : 'badge-low';
+  return `<span class="badge ${cls}">${esc(status)}</span>`;
+}
+
+// ── audit log ───────────────────────────────────────────────────────────────
+
+function logRow(row) {
+  const payload = { old: row.oldValues, new: row.newValues };
+  const hasPayload = row.oldValues || row.newValues;
+  const entity = row.entityType
+    ? `${esc(row.entityType)}${row.entityId ? ` #${row.entityId}` : ''}`
+    : '—';
+  return `<tr>
+    <td class="text-muted" style="font-size:12px;white-space:nowrap">${esc(fmtDate(row.createdAt))}</td>
+    <td>
+      <div style="font-weight:600">${esc(row.actorName || 'System')}</div>
+      <div class="text-muted" style="font-size:11px">${esc(row.actorEmail || '')}</div>
+    </td>
+    <td><span class="audit-action">${esc(row.action)}</span></td>
+    <td class="audit-entity">${entity}</td>
+    <td>${hasPayload
+      ? `<details class="audit-details"><summary>View change</summary><pre>${esc(JSON.stringify(payload, null, 2))}</pre></details>`
+      : '<span class="text-muted">—</span>'}</td>
+    <td class="text-muted audit-mono" title="${esc(row.recordHash || '')}">${esc((row.recordHash || '').slice(0, 12))}…</td>
+  </tr>`;
+}
+
+async function loadLogs(page = 1) {
+  state.logPage = page;
+  const list = document.getElementById('logResults');
+  list.innerHTML = '<div class="loading">Loading audit records…</div>';
+  const params = {
+    page,
+    limit: 25,
+    action: val('logAction'),
+    entity_type: val('logEntity'),
+    actor_id: val('logActor'),
+    entity_id: val('logEntityId'),
+    from: val('logFrom'),
+    to: val('logTo'),
+  };
+  try {
+    const { data, meta } = await fetchEnvelope('/audit/logs?' + queryString(params));
+    if (!data.length) {
+      list.innerHTML = '<div class="empty-state"><p>No audit records match these filters.</p></div>';
+      return;
+    }
+    list.innerHTML = `
+      <div class="table-wrapper"><table>
+        <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Change</th><th>Hash</th></tr></thead>
+        <tbody>${data.map(logRow).join('')}</tbody>
+      </table></div>
+      ${pager('loadLogs', meta.page, meta.total, meta.limit)}`;
+  } catch (e) {
+    list.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+async function verifyChain() {
+  const button = document.getElementById('verifyBtn');
+  const banner = document.getElementById('verifyResult');
+  button.disabled = true;
+  banner.className = 'audit-banner muted';
+  banner.textContent = 'Recomputing the hash chain…';
+  try {
+    const result = await apiV1.get('/audit/verify');
+    banner.className = 'audit-banner ' + (result.valid ? 'ok' : 'bad');
+    const legacy = Number(result.legacy || 0);
+    const legacyNote = legacy > 0
+      ? ` ${fmt(legacy)} legacy row${legacy === 1 ? '' : 's'} predate the chain and were skipped.`
+      : '';
+    banner.textContent = result.valid
+      ? `Chain intact: ${fmt(result.checked)} record${result.checked === 1 ? '' : 's'} verified at ${fmtDate(result.verifiedAt)}.${legacyNote}`
+      : `Chain broken at record #${result.brokenAt} (${fmt(result.checked)} record${result.checked === 1 ? '' : 's'} scanned). Investigate immediately.`;
+  } catch (e) {
+    banner.className = 'audit-banner bad';
+    banner.textContent = e.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// ── approvals ───────────────────────────────────────────────────────────────
+
+function approvalRow(row) {
+  return `<tr>
+    <td class="text-muted" style="font-size:12px;white-space:nowrap">${esc(fmtDate(row.createdAt))}</td>
+    <td>
+      <div class="audit-action">${esc(row.entityType.replace(/_/g, ' '))} #${row.entityId}</div>
+      <div class="audit-entity">${esc(row.entityLabel || '—')}</div>
+    </td>
+    <td>${statusBadge(row.status)}</td>
+    <td>${esc(row.requestedByName || '—')}</td>
+    <td>${esc(row.approverName || '—')}</td>
+    <td class="text-muted" style="font-size:12px">
+      ${row.decisionNote ? esc(row.decisionNote) : row.requestNote ? esc(row.requestNote) : '—'}
+      ${row.decidedAt ? `<div style="font-size:11px">${esc(fmtDate(row.decidedAt))}</div>` : ''}
+    </td>
+  </tr>`;
+}
+
+async function loadApprovals(page = 1) {
+  state.approvalPage = page;
+  const list = document.getElementById('approvalResults');
+  list.innerHTML = '<div class="loading">Loading approval history…</div>';
+  const params = {
+    page,
+    limit: 25,
+    entity_type: val('approvalEntity'),
+    status: val('approvalStatus'),
+    from: val('approvalFrom'),
+    to: val('approvalTo'),
+  };
+  try {
+    const { data, meta } = await fetchEnvelope('/audit/approvals?' + queryString(params));
+    if (!data.length) {
+      list.innerHTML = '<div class="empty-state"><p>No approval requests match these filters.</p></div>';
+      return;
+    }
+    list.innerHTML = `
+      <div class="table-wrapper"><table>
+        <thead><tr><th>Requested</th><th>Entity</th><th>Status</th><th>Requested by</th><th>Approver</th><th>Notes</th></tr></thead>
+        <tbody>${data.map(approvalRow).join('')}</tbody>
+      </table></div>
+      ${pager('loadApprovals', meta.page, meta.total, meta.limit)}`;
+  } catch (e) {
+    list.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+// ── summary ─────────────────────────────────────────────────────────────────
+
+async function loadSummary() {
+  const panel = document.getElementById('panel-summary');
+  panel.innerHTML = '<div class="loading">Building audit summary…</div>';
+  const params = { from: val('summaryFrom'), to: val('summaryTo') };
+  try {
+    const data = await apiV1.get('/audit/summary?' + queryString(params));
+    const actionRows = (data.byAction || []).map((row) =>
+      `<tr><td>${esc(row.action)}</td><td style="text-align:right">${fmt(row.count)}</td></tr>`).join('');
+    const adminRows = (data.adminActions || []).map((row) =>
+      `<tr><td>${esc(row.action)}</td><td style="text-align:right">${fmt(row.count)}</td></tr>`).join('');
+    const actorRows = (data.topActors || []).map((row) =>
+      `<tr>
+        <td><strong>${esc(row.name)}</strong><div class="text-muted" style="font-size:11px">${esc(row.email)}</div></td>
+        <td>${esc(roleLabel(row.role))}</td>
+        <td style="text-align:right">${fmt(row.count)}</td>
+      </tr>`).join('');
+
+    panel.innerHTML = `
+      <div class="audit-summary-grid">
+        <div class="audit-summary-card"><p>Total audit events</p><h2>${fmt(data.total)}</h2></div>
+        <div class="audit-summary-card"><p>Distinct actions</p><h2>${fmt((data.byAction || []).length)}</h2></div>
+        <div class="audit-summary-card"><p>Privileged events</p><h2>${fmt((data.adminActions || []).reduce((sum, row) => sum + Number(row.count || 0), 0))}</h2></div>
+        <div class="audit-summary-card"><p>Active actors</p><h2>${fmt((data.topActors || []).length)}</h2></div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px">
+        <div class="card"><div class="card-header"><h4>Events by action</h4></div><div class="card-body">
+          ${actionRows ? `<div class="table-wrapper"><table><thead><tr><th>Action</th><th style="text-align:right">Count</th></tr></thead><tbody>${actionRows}</tbody></table></div>` : '<div class="empty-state"><p>No events in this period.</p></div>'}
+        </div></div>
+        <div class="card"><div class="card-header"><h4>Privileged activity</h4></div><div class="card-body">
+          ${adminRows ? `<div class="table-wrapper"><table><thead><tr><th>Action</th><th style="text-align:right">Count</th></tr></thead><tbody>${adminRows}</tbody></table></div>` : '<div class="empty-state"><p>No privileged events in this period.</p></div>'}
+        </div></div>
+        <div class="card"><div class="card-header"><h4>Top actors</h4></div><div class="card-body">
+          ${actorRows ? `<div class="table-wrapper"><table><thead><tr><th>Actor</th><th>Role</th><th style="text-align:right">Events</th></tr></thead><tbody>${actorRows}</tbody></table></div>` : '<div class="empty-state"><p>No activity yet.</p></div>'}
+        </div></div>
+      </div>`;
+  } catch (e) {
+    panel.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+// ── tabs / boot ─────────────────────────────────────────────────────────────
+
+function showTab(name) {
+  state.tab = name;
+  document.querySelectorAll('.tab-btn').forEach((btn) =>
+    btn.classList.toggle('active', btn.dataset.tab === name));
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.hidden = panel.dataset.panel !== name;
+  });
+  if (name === 'logs') loadLogs(1);
+  if (name === 'approvals') loadApprovals(1);
+  if (name === 'summary') loadSummary();
+}
+
+const logPanel = canAudit ? `
+  <div class="tab-panel" data-panel="logs" id="panel-logs">
+    <div class="card">
+      <div class="card-header">
+        <h4>${icon('shield-check', 15)} Tamper-evident audit log</h4>
+        <button class="btn btn-sm btn-secondary" id="verifyBtn" onclick="verifyChain()">${icon('check-circle', 13)} Verify integrity</button>
+      </div>
+      <div class="card-body">
+        <div class="audit-banner muted" id="verifyResult">Run an integrity check to recompute the hash chain.</div>
+        <div class="an-toolbar">
+          <div class="form-group"><label>Action</label><input id="logAction" placeholder="e.g. task_created" /></div>
+          <div class="form-group"><label>Entity type</label><select id="logEntity">${optionList(ENTITY_TYPES, 'Any entity')}</select></div>
+          <div class="form-group"><label>Actor ID</label><input id="logActor" type="number" min="1" placeholder="User id" /></div>
+          <div class="form-group"><label>Entity ID</label><input id="logEntityId" type="number" min="1" placeholder="Row id" /></div>
+          <div class="form-group"><label>From</label><input id="logFrom" type="date" /></div>
+          <div class="form-group"><label>To</label><input id="logTo" type="date" /></div>
+          <div class="spacer"></div>
+          <button class="btn btn-sm btn-primary" onclick="loadLogs(1)">${icon('filter', 13)} Apply</button>
+          <button class="btn btn-sm btn-secondary" onclick="resetLogs()">Reset</button>
+        </div>
+        <div id="logResults"><div class="loading">Loading audit records…</div></div>
+      </div>
+    </div>
+  </div>` : '';
+
+const approvalPanel = canApprovals ? `
+  <div class="tab-panel" data-panel="approvals" id="panel-approvals">
+    <div class="card">
+      <div class="card-header"><h4>${icon('clipboard-check', 15)} Approval history</h4></div>
+      <div class="card-body">
+        <div class="an-toolbar">
+          <div class="form-group"><label>Entity type</label><select id="approvalEntity">${optionList(APPROVAL_ENTITY_TYPES, 'Any entity')}</select></div>
+          <div class="form-group"><label>Status</label><select id="approvalStatus">${optionList(APPROVAL_STATUSES, 'Any status')}</select></div>
+          <div class="form-group"><label>From</label><input id="approvalFrom" type="date" /></div>
+          <div class="form-group"><label>To</label><input id="approvalTo" type="date" /></div>
+          <div class="spacer"></div>
+          <button class="btn btn-sm btn-primary" onclick="loadApprovals(1)">${icon('filter', 13)} Apply</button>
+          <button class="btn btn-sm btn-secondary" onclick="resetApprovals()">Reset</button>
+        </div>
+        <div id="approvalResults"><div class="loading">Loading approval history…</div></div>
+      </div>
+    </div>
+  </div>` : '';
+
+const summaryPanel = canAudit ? `
+  <div class="tab-panel" data-panel="summary" id="panel-summary" hidden></div>` : '';
+
+document.getElementById('page-content').innerHTML = `
+  <div class="tabs">
+    ${canAudit ? '<button class="tab-btn" data-tab="logs">Audit log</button>' : ''}
+    ${canApprovals ? '<button class="tab-btn" data-tab="approvals">Approvals</button>' : ''}
+    ${canAudit ? '<button class="tab-btn" data-tab="summary">Summary</button>' : ''}
+  </div>
+  ${logPanel}
+  ${approvalPanel}
+  ${summaryPanel}`;
+
+function resetLogs() {
+  ['logAction', 'logActor', 'logEntityId', 'logFrom', 'logTo'].forEach((id) => {
+    document.getElementById(id).value = '';
+  });
+  document.getElementById('logEntity').value = '';
+  loadLogs(1);
+}
+function resetApprovals() {
+  ['approvalFrom', 'approvalTo'].forEach((id) => { document.getElementById(id).value = ''; });
+  document.getElementById('approvalEntity').value = '';
+  document.getElementById('approvalStatus').value = '';
+  loadApprovals(1);
+}
+
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => showTab(btn.dataset.tab));
+});
+showTab(canAudit ? 'logs' : 'approvals');
+</script>
+</body>
+</html>

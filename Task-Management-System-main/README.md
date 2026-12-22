@@ -47,6 +47,11 @@ It began as a student DBMS project and was rebuilt in phases:
    completion/delay/trend analytics, employee workload and completion rates,
    team performance, five exportable reports (CSV, Excel and PDF downloads) —
    all scoped by the existing permission model with no new tables.
+10. **Phase 9** — approval and audit management: project milestones that are
+    completed only through an approval decision (manager → creator → admin, no
+    self-approval, rejection with resubmission), a tamper-evident hash-chained
+    audit trail with integrity verification, a unified approval history and an
+    administrator audit dashboard.
 
 The original MySQL target has been replaced by **SQLite** so the system runs with
 no database server, no credentials and no setup beyond `npm install`. The reasoning
@@ -94,6 +99,12 @@ and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
 * Management analytics: organization dashboard, project completion and delay
   analytics, employee workload/completion rates, team performance, and five
   reports downloadable as CSV, Excel or PDF (Phase 8)
+* Project milestones with an approval gate: request sign-off, approve or reject
+  with notes, resubmit after rejection; completion is only ever set by an
+  approval decision (Phase 9)
+* Audit & approvals dashboard for administrators: filterable hash-chained audit
+  log, integrity verification, privileged-activity summary and a unified
+  approval history across tasks, projects, milestones and timesheets (Phase 9)
 * Comments (with threaded replies), `@email` mentions and file attachments
 * In-app notifications with deduplication, per-event in-app/e-mail preferences,
   a notification history page and live Socket.IO pushes (Phase 7)
@@ -169,7 +180,7 @@ Task-Management-System-main/
 │   ├── server.js            bootstrap, fail-fast, graceful shutdown
 │   ├── app.js               Express assembly
 │   ├── config/              env validation, SQLite handle, logger
-│   ├── modules/             auth, users, departments, projects, tasks, time, teams, notifications, health
+│   ├── modules/             auth, users, departments, projects, tasks, time, teams, notifications, analytics, audit, health
 │   ├── middleware/          auth, authorization, validation, errors, uploads
 │   ├── services/            audit, notifications, email, storage
 │   ├── jobs/                deadline reminders

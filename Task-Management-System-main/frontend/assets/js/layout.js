@@ -13,6 +13,8 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
   const canSeeDepartments = hasPermission('department:read');
   const canSeeProjects = hasPermission('project:read:own');
   const canSeeTime = hasPermission('time:read:own') || hasPermission('time:read:any');
+  const canSeeAudit = hasPermission('audit:read');
+  const canSeeApprovals = canSeeAudit || hasPermission('approval:decide');
 
   const collaborationLinks = `
     <div class="nav-section-title">Collaboration</div>
@@ -37,7 +39,7 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
     </div>` : '';
 
   const adminLinks = `
-    ${canSeeDepartments || canManageUsers ? '<div class="nav-section-title">Admin</div>' : ''}
+    ${canSeeDepartments || canManageUsers || canSeeApprovals ? '<div class="nav-section-title">Admin</div>' : ''}
     ${canSeeDepartments ? `
     <div class="nav-item ${activePage === 'departments' ? 'active' : ''}" onclick="navigate('departments')">
       <span class="nav-icon">${icon('building-2', 17)}</span><span class="nav-label">Departments</span>
@@ -45,6 +47,10 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
     ${canManageUsers ? `
     <div class="nav-item ${activePage === 'users' ? 'active' : ''}" onclick="navigate('users')">
       <span class="nav-icon">${icon('users', 17)}</span><span class="nav-label">User Management</span>
+    </div>` : ''}
+    ${canSeeApprovals ? `
+    <div class="nav-item ${activePage === 'audit' ? 'active' : ''}" onclick="navigate('audit')">
+      <span class="nav-icon">${icon('shield-check', 17)}</span><span class="nav-label">Audit &amp; Approvals</span>
     </div>` : ''}`;
 
   document.getElementById('app-layout').innerHTML = `
@@ -163,6 +169,7 @@ function navigate(page) {
     'time-reports': '/pages/time-reports.html',
     users:      '/pages/users.html',
     departments:'/pages/departments.html',
+    audit:      '/pages/audit.html',
     teams:      '/pages/teams.html',
     notifications: '/pages/notifications.html',
     profile:    '/pages/profile.html',

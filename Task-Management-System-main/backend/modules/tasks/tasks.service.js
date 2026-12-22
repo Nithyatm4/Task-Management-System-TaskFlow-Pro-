@@ -16,6 +16,7 @@ const ApiError = require('../../utils/ApiError');
 const db = require('../../config/database');
 const logger = require('../../config/logger');
 const audit = require('../../services/audit.service');
+const auditTrail = require('../../services/audit-trail.service');
 const notifications = require('../../services/notification.service');
 const realtime = require('../../services/realtime.service');
 const permissionService = require('../../services/permission.service');
@@ -381,6 +382,16 @@ async function applyStatusChange(taskId, requestedStatus, actor, options = {}) {
     actorId: actor.id,
   });
 
+  await auditTrail.record({
+    actorId: Number(actor.id),
+    action: 'task_status_changed',
+    entityType: 'task',
+    entityId: Number(taskId),
+    oldValues: { status: fromStatus },
+    newValues: { status: toStatus },
+    req: options.req,
+  });
+
   if (overridden.length) {
     await audit.record({
       userId: actor.id,
@@ -404,7 +415,7 @@ async function applyStatusChange(taskId, requestedStatus, actor, options = {}) {
 
 // ── commands ────────────────────────────────────────────────────────────────
 
-async function createTask(input, actor) {
+async function createTask(input, actor, req) {
   await assertAssigneeExists(input.assigned_to);
   await assertTeamExists(input.team_id);
   await assertProjectExists(input.project_id);
@@ -430,6 +441,24 @@ async function createTask(input, actor) {
       : `Task "${fields.title}" was created`,
   });
 
+  await auditTrail.record({
+    actorId: Number(actor.id),
+    action: 'task_created',
+    entityType: 'task',
+    entityId: Number(taskId),
+    newValues: {
+      title: fields.title,
+      status: fields.status,
+      priority: fields.priority ?? null,
+      assignedTo: fields.assigned_to ?? null,
+      projectId: fields.project_id ?? null,
+      teamId: fields.team_id ?? null,
+      dueDate: fields.due_date ?? null,
+      parentTaskId: fields.parent_task_id ?? null,
+    },
+    req,
+  });
+
   if (fields.assigned_to && fields.assigned_to !== actor.id) {
     const assignee = await usersRepository.findById(fields.assigned_to);
     await notifications.notifyAssignment({
@@ -452,7 +481,7 @@ async function createTask(input, actor) {
   return created;
 }
 
-async function updateTask(taskId, changes, actor) {
+async function updateTask(taskId, changes, actor, req) {
   const before = await repository.findRaw(taskId);
   if (!before) throw ApiError.notFound('Task', 'TASK_NOT_FOUND');
 
@@ -489,7 +518,7 @@ async function updateTask(taskId, changes, actor) {
 
   let statusResult = null;
   if (requestedStatus !== undefined) {
-    statusResult = await applyStatusChange(taskId, requestedStatus, actor);
+    statusResult = await applyStatusChange(taskId, requestedStatus, actor, { req });
   }
 
   const updated = await repository.findRaw(taskId);
@@ -500,6 +529,49 @@ async function updateTask(taskId, changes, actor) {
       taskId,
       action: audit.ACTIONS.UPDATED,
       description: `Task "${updated.title}" was updated (${Object.keys(patch).join(', ')})`,
+    });
+
+    const oldValues = {};
+    const newValues = {};
+    for (const key of Object.keys(patch)) {
+      oldValues[key] = before[key] ?? null;
+      newValues[key] = updated[key] ?? null;
+    }
+    await auditTrail.record({
+      actorId: Number(actor.id),
+      action: 'task_updated',
+      entityType: 'task',
+      entityId: Number(taskId),
+      oldValues,
+      newValues,
+      req,
+    });
+  }
+
+  if (assigneeChanged) {
+    await auditTrail.record({
+      actorId: Number(actor.id),
+      action: 'task_assigned',
+      entityType: 'task',
+      entityId: Number(taskId),
+      oldValues: { assignedTo: before.assigned_to ?? null },
+      newValues: { assignedTo: updated.assigned_to ?? null },
+      req,
+    });
+  }
+
+  if (
+    patch.due_date !== undefined &&
+    String(before.due_date ?? '') !== String(updated.due_date ?? '')
+  ) {
+    await auditTrail.record({
+      actorId: Number(actor.id),
+      action: 'deadline_changed',
+      entityType: 'task',
+      entityId: Number(taskId),
+      oldValues: { dueDate: before.due_date ?? null },
+      newValues: { dueDate: updated.due_date ?? null },
+      req,
     });
   }
 
@@ -537,8 +609,8 @@ async function updateTask(taskId, changes, actor) {
   return repository.findById(taskId);
 }
 
-async function changeStatus(taskId, status, actor, overrideReason) {
-  const result = await applyStatusChange(taskId, status, actor, { overrideReason });
+async function changeStatus(taskId, status, actor, overrideReason, req) {
+  const result = await applyStatusChange(taskId, status, actor, { overrideReason, req });
   return {
     changed: result.changed,
     task: result.task,
@@ -546,7 +618,7 @@ async function changeStatus(taskId, status, actor, overrideReason) {
   };
 }
 
-async function deleteTask(taskId, actor) {
+async function deleteTask(taskId, actor, req) {
   const existing = await repository.findRaw(taskId);
   if (!existing) throw ApiError.notFound('Task', 'TASK_NOT_FOUND');
 
@@ -557,6 +629,21 @@ async function deleteTask(taskId, actor) {
     taskId: null,
     action: audit.ACTIONS.DELETED,
     description: `Task "${existing.title}" was deleted`,
+  });
+
+  await auditTrail.record({
+    actorId: Number(actor.id),
+    action: 'task_deleted',
+    entityType: 'task',
+    entityId: Number(taskId),
+    oldValues: {
+      title: existing.title,
+      status: existing.status,
+      priority: existing.priority,
+      assignedTo: existing.assigned_to ?? null,
+      projectId: existing.project_id ?? null,
+    },
+    req,
   });
 
   realtime.emitTask(existing, 'task:deleted', { action: 'deleted', actorId: actor.id });
@@ -694,7 +781,7 @@ async function listTaskApprovals(taskId) {
   return rows.map(toApproval);
 }
 
-async function requestTaskApproval(taskId, input, actor) {
+async function requestTaskApproval(taskId, input, actor, req) {
   const task = await repository.findRaw(taskId);
   if (!task) throw ApiError.notFound('Task', 'TASK_NOT_FOUND');
 
@@ -730,6 +817,19 @@ async function requestTaskApproval(taskId, input, actor) {
     description: `Approval requested from ${approver.name}`,
   });
 
+  await auditTrail.record({
+    actorId: Number(actor.id),
+    action: 'task_approval_requested',
+    entityType: 'task',
+    entityId: Number(taskId),
+    newValues: {
+      approvalId: Number(approvalId),
+      approverId: Number(approver.id),
+      requestNote: input.request_note ?? null,
+    },
+    req,
+  });
+
   realtime.emitTask(task, 'task:updated', {
     action: 'approval_requested',
     approvalId: Number(approvalId),
@@ -739,7 +839,7 @@ async function requestTaskApproval(taskId, input, actor) {
   return toApproval(approval);
 }
 
-async function decideTaskApproval(taskId, approvalId, decision, note, actor) {
+async function decideTaskApproval(taskId, approvalId, decision, note, actor, req) {
   const task = await repository.findRaw(taskId);
   if (!task) throw ApiError.notFound('Task', 'TASK_NOT_FOUND');
 
@@ -787,6 +887,20 @@ async function decideTaskApproval(taskId, approvalId, decision, note, actor) {
       ? audit.ACTIONS.APPROVAL_APPROVED
       : audit.ACTIONS.APPROVAL_REJECTED,
     description: `Approval ${status} for ${approval.requested_by_name || 'requester'}`,
+  });
+
+  await auditTrail.record({
+    actorId: Number(actor.id),
+    action: status === 'approved' ? 'task_approval_approved' : 'task_approval_rejected',
+    entityType: 'task',
+    entityId: Number(taskId),
+    oldValues: { approvalStatus: 'pending' },
+    newValues: {
+      approvalId: Number(approvalId),
+      approvalStatus: status,
+      decisionNote: note ?? null,
+    },
+    req,
   });
 
   realtime.emitTask(task, 'task:updated', {

@@ -81,4 +81,57 @@ router.delete(
   controller.removeMember
 );
 
+// ── milestones (Phase 9) ────────────────────────────────────────────────────
+// Completion is never set directly: a milestone becomes `completed` only when
+// its approval request is approved, so the audit trail always shows who
+// signed off. Rejection allows resubmission (a fresh approval request).
+
+router.get(
+  '/:id/milestones',
+  requirePermission('project:read:own'),
+  validate({ params: schema.idParam }),
+  requireProjectAccess('read', (req) => req.params.id),
+  controller.listMilestones
+);
+router.post(
+  '/:id/milestones',
+  requirePermission('project:update:own'),
+  validate({ params: schema.idParam, body: schema.milestoneCreate }),
+  requireProjectAccess('update', (req) => req.params.id),
+  controller.createMilestone
+);
+router.patch(
+  '/:id/milestones/:milestoneId',
+  requirePermission('project:update:own'),
+  validate({ params: schema.milestoneParams, body: schema.milestoneUpdate }),
+  requireProjectAccess('update', (req) => req.params.id),
+  controller.updateMilestone
+);
+router.delete(
+  '/:id/milestones/:milestoneId',
+  requirePermission('project:update:own'),
+  validate({ params: schema.milestoneParams }),
+  requireProjectAccess('update', (req) => req.params.id),
+  controller.deleteMilestone
+);
+router.post(
+  '/:id/milestones/:milestoneId/approvals',
+  requirePermission('approval:request'),
+  validate({ params: schema.milestoneParams, body: schema.milestoneApprovalRequest }),
+  requireProjectAccess('update', (req) => req.params.id),
+  controller.requestMilestoneApproval
+);
+router.post(
+  '/:id/milestones/:milestoneId/approvals/:approvalId/approve',
+  requirePermission('approval:decide'),
+  validate({ params: schema.milestoneApprovalParams, body: schema.milestoneDecision }),
+  controller.decideMilestoneApproval('approve')
+);
+router.post(
+  '/:id/milestones/:milestoneId/approvals/:approvalId/reject',
+  requirePermission('approval:decide'),
+  validate({ params: schema.milestoneApprovalParams, body: schema.milestoneDecision }),
+  controller.decideMilestoneApproval('reject')
+);
+
 module.exports = router;

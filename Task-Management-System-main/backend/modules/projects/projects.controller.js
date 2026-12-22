@@ -127,6 +127,44 @@ const removeMember = asyncHandler(async (req, res) => {
   });
 });
 
+// ── milestones (Phase 9) ────────────────────────────────────────────────────
+
+const listMilestones = asyncHandler(async (req, res) => {
+  const milestones = await service.listMilestones(req.params.id, req.user);
+  return send(req, res, { data: milestones, legacy: milestones });
+});
+
+const createMilestone = asyncHandler(async (req, res) => {
+  const milestone = await service.createMilestone(req.params.id, req.body, req.user, req);
+  return created(req, res, { data: milestone, legacy: milestone });
+});
+
+const updateMilestone = asyncHandler(async (req, res) => {
+  const milestone = await service.updateMilestone(
+    req.params.id, req.params.milestoneId, req.body, req.user, req
+  );
+  return send(req, res, { data: milestone, legacy: milestone });
+});
+
+const deleteMilestone = asyncHandler(async (req, res) => {
+  const result = await service.deleteMilestone(req.params.id, req.params.milestoneId, req.user, req);
+  return send(req, res, { data: result, legacy: result });
+});
+
+const requestMilestoneApproval = asyncHandler(async (req, res) => {
+  const approval = await service.requestMilestoneApproval(
+    req.params.id, req.params.milestoneId, req.body, req.user, req
+  );
+  return created(req, res, { data: approval, legacy: approval });
+});
+
+const decideMilestoneApproval = (decision) => asyncHandler(async (req, res) => {
+  const approval = await service.decideMilestoneApproval(
+    req.params.id, req.params.milestoneId, req.params.approvalId, decision, req.body.decision_note, req.user, req
+  );
+  return send(req, res, { data: approval, legacy: approval });
+});
+
 module.exports = {
   list,
   stats,
@@ -138,4 +176,12 @@ module.exports = {
   members,
   addMember,
   removeMember,
+
+  // milestones (Phase 9)
+  listMilestones,
+  createMilestone,
+  updateMilestone,
+  deleteMilestone,
+  requestMilestoneApproval,
+  decideMilestoneApproval,
 };

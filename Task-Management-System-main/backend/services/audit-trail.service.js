@@ -16,7 +16,9 @@ const crypto = require('crypto');
 const db = require('../config/database');
 const logger = require('../config/logger');
 
-let lastHash;
+// Serialise appends: each row's prev_hash must be the previous row's
+// record_hash, so two concurrent requests may never read the same tail.
+let writeQueue = Promise.resolve();
 
 function sha256(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
@@ -57,7 +59,7 @@ function requestContext(req) {
  * @param {object} [entry.req]
  * @param {boolean} [options.strict]
  */
-async function record(entry, options = {}) {
+async function appendEntry(entry, options = {}) {
   const {
     actorId = null,
     action,
@@ -69,14 +71,12 @@ async function record(entry, options = {}) {
   } = entry;
 
   try {
-    const previous =
-      lastHash !== undefined
-        ? lastHash
-        : (
-            await db.queryOne(
-              'SELECT record_hash FROM audit_logs ORDER BY id DESC LIMIT 1'
-            )
-          )?.record_hash || null;
+    // Always read the tail from the database. A cached copy in this process
+    // would go stale after a rolled-back transaction, and a second process
+    // could have appended rows in the meantime.
+    const previous = (
+      await db.queryOne('SELECT record_hash FROM audit_logs ORDER BY id DESC LIMIT 1')
+    )?.record_hash || null;
 
     const createdAt = new Date().toISOString();
     const meta = requestContext(req);
@@ -117,7 +117,6 @@ async function record(entry, options = {}) {
       ]
     );
 
-    lastHash = recordHash;
     return Number(insertId);
   } catch (error) {
     logger.error('audit.trail.failed', {
@@ -129,6 +128,17 @@ async function record(entry, options = {}) {
     if (options.strict) throw error;
     return null;
   }
+}
+
+/**
+ * Append an audit record. Calls are serialised so concurrent requests extend
+ * one chain instead of forking it. Returns the inserted id, or null when the
+ * write is best-effort and failed.
+ */
+function record(entry, options = {}) {
+  const run = writeQueue.then(() => appendEntry(entry, options));
+  writeQueue = run.then(() => undefined, () => undefined);
+  return run;
 }
 
 async function list({
@@ -219,8 +229,12 @@ async function count({ actorId, entityType, entityId, action, from, to } = {}) {
 }
 
 /**
- * Recompute the hash chain. Returns `{ valid, checked, brokenAt }`.
- * Rows inserted outside this service (or tampered with) break the chain.
+ * Recompute the hash chain. Returns `{ valid, checked, legacy, brokenAt }`.
+ *
+ * Rows with a NULL `record_hash` are legacy rows written before the chain was
+ * introduced (the demo seed historically inserted a handful directly). They are
+ * skipped and counted separately: they cannot be verified, but they must not
+ * make every later, properly chained row look tampered with.
  */
 async function verifyChain() {
   const rows = await db.query(
@@ -230,7 +244,14 @@ async function verifyChain() {
   );
 
   let previous = null;
+  let checked = 0;
+  let legacy = 0;
+
   for (const row of rows) {
+    if (!row.record_hash) {
+      legacy += 1;
+      continue;
+    }
     const payload = stable({
       actorId: row.user_id,
       action: row.action,
@@ -245,12 +266,13 @@ async function verifyChain() {
     });
     const expected = sha256(`${previous || ''}\n${JSON.stringify(payload)}`);
     if (row.prev_hash !== previous || row.record_hash !== expected) {
-      return { valid: false, checked: rows.length, brokenAt: Number(row.id) };
+      return { valid: false, checked: rows.length, legacy, brokenAt: Number(row.id) };
     }
     previous = row.record_hash;
+    checked += 1;
   }
 
-  return { valid: true, checked: rows.length, brokenAt: null };
+  return { valid: true, checked, legacy, brokenAt: null };
 }
 
 module.exports = { record, list, count, verifyChain, sha256 };

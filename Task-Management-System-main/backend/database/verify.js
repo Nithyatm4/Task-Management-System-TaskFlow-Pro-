@@ -40,6 +40,8 @@ const EXPECTED_INDEXES = [
   ['time_entries', 'idx_time_entries_user_date'],
   ['time_entries', 'uq_time_entries_running'],
   ['audit_logs', 'idx_audit_logs_entity'],
+  ['project_milestones', 'idx_milestones_project'],
+  ['project_milestones', 'idx_milestones_due'],
 ];
 
 const EXPECTED_ROLES = [

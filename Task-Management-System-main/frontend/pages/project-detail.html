@@ -34,6 +34,24 @@
   </div>
 </div>
 
+<!-- Add milestone -->
+<div class="modal-overlay" id="milestoneModal">
+  <div class="modal" style="max-width:480px">
+    <div class="modal-header"><h3>Add Milestone</h3><button class="modal-close" onclick="closeModal('milestoneModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="alert alert-error" style="display:none" id="milestoneFormError"></div>
+      <div class="form-group"><label>Name *</label><input id="msName" maxlength="140" placeholder="e.g. Design sign-off" /></div>
+      <div class="form-group"><label>Description</label><textarea id="msDescription" rows="3" maxlength="2000"></textarea></div>
+      <div class="form-group"><label>Due date</label><input id="msDueDate" type="date" /></div>
+      <p style="font-size:12px;color:#999;margin:0">A milestone is completed only after an authorized approver signs off.</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal('milestoneModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="createMilestone()">Create</button>
+    </div>
+  </div>
+</div>
+
 <script src="/assets/js/api.js"></script>
 <script src="/assets/js/icons.js"></script>
 <script src="/assets/js/layout.js"></script>
@@ -46,9 +64,12 @@ const projectId = Number(new URLSearchParams(window.location.search).get('id'));
 const me = getUser();
 const canManageMembers = hasPermission('project:manage_members');
 const canAssignTasks = hasPermission('task:create');
+const canRequestApproval = hasPermission('approval:request');
+const canDecideApproval = hasPermission('approval:decide');
 
 let project = null;
 let members = [];
+let milestones = [];
 
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 function openModal(id) { document.getElementById(id).classList.add('open'); }
@@ -103,7 +124,7 @@ async function init() {
     return;
   }
   render();
-  await Promise.all([loadMembers(), loadTasks()]);
+  await Promise.all([loadMembers(), loadTasks(), loadMilestones()]);
 }
 
 function render() {
@@ -165,6 +186,14 @@ function render() {
     </div>
 
     <div class="card">
+      <div class="card-header">
+        <h4>${icon('clipboard-check', 15)} Milestones</h4>
+        ${canUpEdit() ? `<button class="btn btn-primary btn-sm" onclick="openMilestoneModal()">+ Add Milestone</button>` : ''}
+      </div>
+      <div class="card-body" id="milestonesBody"><div class="loading">Loading milestones…</div></div>
+    </div>
+
+    <div class="card">
       <div class="card-header"><h4>${icon('check-square', 15)} Project Tasks</h4></div>
       <div class="card-body" id="tasksBody"><div class="loading">Loading tasks…</div></div>
       ${canAssignTasks ? `<div class="card-footer" style="padding:12px 20px;border-top:1px solid #eee">
@@ -207,6 +236,120 @@ async function loadMembers() {
   } catch (e) {
     body.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p></div>`;
   }
+}
+
+const MILESTONE_STATUS = {
+  open: ['Open', 'badge-todo'],
+  pending_approval: ['Awaiting approval', 'badge-medium'],
+  completed: ['Completed', 'badge-done'],
+  rejected: ['Rejected', 'badge-high'],
+};
+
+function milestoneError(msg) {
+  const el = document.getElementById('milestoneFormError');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.display = msg ? 'block' : 'none';
+}
+
+async function loadMilestones() {
+  const body = document.getElementById('milestonesBody');
+  if (!body) return;
+  try {
+    milestones = await apiV1.get(`/projects/${projectId}/milestones`);
+    if (!milestones.length) {
+      body.innerHTML = '<div class="empty-state"><p>No milestones yet.</p></div>';
+      return;
+    }
+    body.innerHTML = `
+      <div class="table-wrapper"><table>
+        <thead><tr><th>Milestone</th><th>Due</th><th>Status</th><th>Created by</th><th></th></tr></thead>
+        <tbody>
+          ${milestones.map((m) => {
+            const [label, cls] = MILESTONE_STATUS[m.status] || [m.status, 'badge-low'];
+            const actions = [];
+            if (m.status === 'pending_approval' && canDecideApproval && m.pendingApprovalId) {
+              actions.push(`<button class="btn btn-sm btn-primary" onclick="decideMilestone(${m.id}, ${m.pendingApprovalId}, 'approve')">Approve</button>`);
+              actions.push(`<button class="btn btn-sm btn-danger" onclick="decideMilestone(${m.id}, ${m.pendingApprovalId}, 'reject')">Reject</button>`);
+            }
+            if ((m.status === 'open' || m.status === 'rejected') && canUpEdit() && canRequestApproval) {
+              actions.push(`<button class="btn btn-sm btn-secondary" onclick="requestMilestoneApproval(${m.id})">${m.status === 'rejected' ? 'Resubmit' : 'Request approval'}</button>`);
+            }
+            if (canUpEdit()) {
+              actions.push(`<button class="btn btn-sm btn-danger" onclick="deleteMilestone(${m.id})">Delete</button>`);
+            }
+            return `
+            <tr>
+              <td><strong>${esc(m.name)}</strong>${m.description ? `<div class="text-muted" style="font-size:12px">${esc(m.description)}</div>` : ''}</td>
+              <td class="text-muted" style="font-size:12px">${m.dueDate ? esc(m.dueDate) : '—'}</td>
+              <td><span class="badge ${cls}">${label}</span></td>
+              <td class="text-muted" style="font-size:12px">${esc(m.createdByName || '—')}</td>
+              <td style="text-align:right;white-space:nowrap">${actions.join(' ')}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table></div>`;
+  } catch (e) {
+    body.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+function openMilestoneModal() {
+  milestoneError('');
+  document.getElementById('msName').value = '';
+  document.getElementById('msDescription').value = '';
+  document.getElementById('msDueDate').value = '';
+  openModal('milestoneModal');
+}
+
+async function createMilestone() {
+  milestoneError('');
+  const name = document.getElementById('msName').value.trim();
+  if (!name) { milestoneError('Milestone name is required.'); return; }
+  const description = document.getElementById('msDescription').value.trim();
+  const dueDate = document.getElementById('msDueDate').value;
+  try {
+    await apiV1.post(`/projects/${projectId}/milestones`, {
+      name,
+      description: description || null,
+      due_date: dueDate || null,
+    });
+    closeModal('milestoneModal');
+    await loadMilestones();
+  } catch (e) { milestoneError(e.message); }
+}
+
+async function requestMilestoneApproval(milestoneId) {
+  const note = prompt('Optional note for the approver:');
+  if (note === null) return;
+  try {
+    await apiV1.post(`/projects/${projectId}/milestones/${milestoneId}/approvals`, {
+      request_note: note.trim() || null,
+    });
+    await loadMilestones();
+  } catch (e) { alert(e.message); }
+}
+
+async function decideMilestone(milestoneId, approvalId, decision) {
+  const note = prompt(decision === 'approve'
+    ? 'Approval note (optional):'
+    : 'Reason for rejection (optional):');
+  if (note === null) return;
+  try {
+    await apiV1.post(
+      `/projects/${projectId}/milestones/${milestoneId}/approvals/${approvalId}/${decision}`,
+      { decision_note: note.trim() || null }
+    );
+    await loadMilestones();
+  } catch (e) { alert(e.message); }
+}
+
+async function deleteMilestone(milestoneId) {
+  if (!confirm('Delete this milestone? This cannot be undone.')) return;
+  try {
+    await apiV1.delete(`/projects/${projectId}/milestones/${milestoneId}`);
+    await loadMilestones();
+  } catch (e) { alert(e.message); }
 }
 
 async function loadTasks() {

@@ -67,6 +67,7 @@ const EXPECTED_TABLES = Object.freeze([
   // Phase 2 — governance
   'audit_logs',
   'task_approvals',
+  'project_milestones',
   'ai_recommendations',
   'notification_preferences',
   // migration bookkeeping

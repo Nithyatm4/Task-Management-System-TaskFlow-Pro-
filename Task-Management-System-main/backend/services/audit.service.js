@@ -36,6 +36,9 @@ const ACTIONS = Object.freeze({
   TIMESHEET_SUBMITTED: 'timesheet_submitted',
   TIMESHEET_APPROVED: 'timesheet_approved',
   TIMESHEET_REJECTED: 'timesheet_rejected',
+  MILESTONE_CREATED: 'milestone_created',
+  MILESTONE_UPDATED: 'milestone_updated',
+  MILESTONE_DELETED: 'milestone_deleted',
 });
 
 /**

@@ -92,7 +92,7 @@ const getOne = asyncHandler(async (req, res) => {
 });
 
 const create = asyncHandler(async (req, res) => {
-  const row = await service.createTask(req.body, req.user);
+  const row = await service.createTask(req.body, req.user, req);
 
   return created(req, res, {
     data: service.toTask(row),
@@ -101,7 +101,7 @@ const create = asyncHandler(async (req, res) => {
 });
 
 const update = asyncHandler(async (req, res) => {
-  const row = await service.updateTask(req.params.id, req.body, req.user);
+  const row = await service.updateTask(req.params.id, req.body, req.user, req);
 
   return send(req, res, {
     data: service.toTask(row),
@@ -114,7 +114,8 @@ const updateStatus = asyncHandler(async (req, res) => {
     req.params.id,
     req.body.status,
     req.user,
-    req.body.override_reason
+    req.body.override_reason,
+    req
   );
 
   return send(req, res, {
@@ -128,7 +129,7 @@ const updateStatus = asyncHandler(async (req, res) => {
 });
 
 const remove = asyncHandler(async (req, res) => {
-  const result = await service.deleteTask(req.params.id, req.user);
+  const result = await service.deleteTask(req.params.id, req.user, req);
 
   return send(req, res, {
     data: result,
@@ -158,7 +159,7 @@ const listApprovals = asyncHandler(async (req, res) => {
 });
 
 const requestApproval = asyncHandler(async (req, res) => {
-  const approval = await service.requestTaskApproval(req.params.id, req.body, req.user);
+  const approval = await service.requestTaskApproval(req.params.id, req.body, req.user, req);
 
   return created(req, res, {
     data: approval,
@@ -172,7 +173,8 @@ const decideApproval = (decision) => asyncHandler(async (req, res) => {
     req.params.approvalId,
     decision,
     req.body.decision_note ?? null,
-    req.user
+    req.user,
+    req
   );
 
   return send(req, res, {

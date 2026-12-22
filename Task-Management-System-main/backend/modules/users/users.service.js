@@ -344,6 +344,24 @@ async function updateUser(id, changes, actor, req) {
     req,
   });
 
+  // `user_updated` carries old/new values already, but a role change is the
+  // single most privilege-sensitive event in the product. Give it its own
+  // action so it can be filtered and alerted on directly.
+  if (
+    changes.role !== undefined &&
+    nextRole !== permissionService.canonicalRole(existing.role)
+  ) {
+    await auditTrail.record({
+      actorId: actor.id,
+      action: 'user_role_changed',
+      entityType: 'user',
+      entityId: Number(id),
+      oldValues: { role: permissionService.canonicalRole(existing.role) },
+      newValues: { role: nextRole },
+      req,
+    });
+  }
+
   return toPublicUser(row);
 }
 
