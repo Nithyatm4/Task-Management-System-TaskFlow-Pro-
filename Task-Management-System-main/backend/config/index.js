@@ -134,6 +134,49 @@ if (aiEnabled) {
   }
 }
 
+if (isProduction) {
+  if (jwtSecret && (/^(secret|changeme|change-me|password|test|dev)/i.test(jwtSecret) || /change.?me/i.test(jwtSecret))) {
+    errors.push('JWT_SECRET looks like a placeholder; generate a random value for production');
+  }
+
+  const appUrl = str('APP_URL', 'http://localhost:5000');
+  try {
+    const parsed = new URL(appUrl);
+    if (parsed.protocol !== 'https:') {
+      errors.push('APP_URL must use https:// in production (TLS terminates at the reverse proxy)');
+    }
+  } catch (_) {
+    errors.push('APP_URL must be a valid absolute URL in production');
+  }
+
+  for (const origin of list('CORS_ORIGINS')) {
+    if (origin === '*') {
+      errors.push('CORS_ORIGINS must not contain "*" in production; list explicit https origins');
+      continue;
+    }
+    try {
+      const parsed = new URL(origin);
+      if (parsed.protocol !== 'https:') {
+        errors.push(`CORS_ORIGINS entry "${origin}" must use https:// in production`);
+      }
+    } catch (_) {
+      errors.push(`CORS_ORIGINS entry "${origin}" is not a valid absolute origin`);
+    }
+  }
+
+  if (aiEnabled) {
+    try {
+      const parsed = new URL(aiBaseUrl);
+      const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname);
+      if (parsed.protocol !== 'https:' && !loopback) {
+        errors.push('AI_API_BASE_URL must use https:// outside loopback in production');
+      }
+    } catch (_) {
+      // Already reported by the URL validation above.
+    }
+  }
+}
+
 const config = {
   env: nodeEnv,
   isProduction,

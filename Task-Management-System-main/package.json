@@ -1,7 +1,7 @@
 {
   "name": "taskflow-pro",
-  "version": "2.2.0",
-  "description": "TaskFlow Pro — enterprise project and work management system (modular monolith backend, SQLite, Phase 2 schema)",
+  "version": "3.0.0",
+  "description": "TaskFlow Pro — enterprise project and work management system (modular monolith backend, SQLite, production deployment preparation and test suite)",
   "private": true,
   "license": "UNLICENSED",
   "main": "backend/server.js",
@@ -17,7 +17,16 @@
     "db:seed:demo": "node --disable-warning=ExperimentalWarning backend/database/seeds/002_demo_data.js",
     "db:schema": "node --disable-warning=ExperimentalWarning backend/database/dump-schema.js",
     "db:verify": "node --disable-warning=ExperimentalWarning backend/database/verify.js",
-    "check": "node --disable-warning=ExperimentalWarning --check backend/server.js && node --disable-warning=ExperimentalWarning -e \"require('./backend/app')\""
+    "backup": "node --disable-warning=ExperimentalWarning scripts/backup-database.js",
+    "health:check": "node --disable-warning=ExperimentalWarning scripts/check-health.js",
+    "env:check": "node --disable-warning=ExperimentalWarning scripts/check-env.js",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/unit.test.js tests/integration.test.js tests/security.test.js tests/security-rate-limit-auth.test.js tests/security-rate-limit-global.test.js tests/ai-external.test.js tests/performance.test.js tests/deployment.test.js",
+    "test:unit": "node --disable-warning=ExperimentalWarning --test tests/unit.test.js",
+    "test:integration": "node --disable-warning=ExperimentalWarning --test tests/integration.test.js tests/ai-external.test.js",
+    "test:security": "node --disable-warning=ExperimentalWarning --test tests/security.test.js tests/security-rate-limit-auth.test.js tests/security-rate-limit-global.test.js",
+    "test:performance": "node --disable-warning=ExperimentalWarning --test tests/performance.test.js",
+    "test:deployment": "node --disable-warning=ExperimentalWarning --test tests/deployment.test.js",
+    "check": "node --disable-warning=ExperimentalWarning --check backend/server.js && node --disable-warning=ExperimentalWarning --check scripts/backup-database.js && node --disable-warning=ExperimentalWarning --check scripts/check-health.js && node --disable-warning=ExperimentalWarning --check scripts/check-env.js && node --disable-warning=ExperimentalWarning -e \"require('./backend/app')\""
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

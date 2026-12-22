@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic TaskFlow Pro readiness check
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+Unit=taskflow-health.service
+
+[Install]
+WantedBy=timers.target

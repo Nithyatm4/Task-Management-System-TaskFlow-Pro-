@@ -1,0 +1,11 @@
+[Unit]
+Description=TaskFlow Pro readiness check
+After=taskflow.service
+
+[Service]
+Type=oneshot
+User=taskflow
+Group=taskflow
+WorkingDirectory=/opt/taskflow
+EnvironmentFile=/etc/taskflow/taskflow.env
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /opt/taskflow/scripts/check-health.js

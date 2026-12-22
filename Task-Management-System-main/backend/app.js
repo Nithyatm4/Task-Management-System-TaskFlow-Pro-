@@ -83,13 +83,21 @@ function securityHeaders() {
 
 function corsOptions() {
   const allowList = config.cors.origins;
+  let sameOrigin = null;
+  try {
+    sameOrigin = new URL(config.server.appUrl).origin;
+  } catch {
+    sameOrigin = null;
+  }
 
   return {
     origin(origin, callback) {
       // Same-origin requests and non-browser clients send no Origin header.
       if (!origin) return callback(null, true);
-      if (allowList.length === 0) return callback(null, true);
       if (allowList.includes(origin)) return callback(null, true);
+      // With no explicit allow-list, permit only the configured public origin
+      // (never arbitrary origins; bearer tokens must not be callable from any site).
+      if (sameOrigin && origin === sameOrigin) return callback(null, true);
       return callback(new ApiError(403, 'CORS_BLOCKED', `Origin ${origin} is not allowed`));
     },
     credentials: false,
@@ -152,6 +160,9 @@ function createApp() {
       },
     })
   );
+
+  // A missing attachment must be a real 404, not the SPA's index.html with 200.
+  app.use('/uploads', (req, res) => res.status(404).type('text/plain').send('File not found'));
 
   app.use(express.static(frontendDir, { index: 'index.html', extensions: ['html'] }));
 

@@ -9,6 +9,7 @@ yarn-error.log*
 .env
 .env.*
 !.env.example
+!.env.production.example
 *.pem
 *.key
 
@@ -27,6 +28,7 @@ data/
 
 # ── Logs ─────────────────────────────────────────────────────
 logs/
+backups/
 *.log
 
 # ── OS / editor ──────────────────────────────────────────────

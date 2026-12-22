@@ -1,5 +1,9 @@
 # TaskFlow Pro — Task Management System
 
+**Release 3.0.0** · [Installation](INSTALLATION.md) ·
+[User Guide](USER_GUIDE.md) · [API](API_DOCUMENTATION.md) ·
+[Deployment](DEPLOYMENT_GUIDE.md) · [Testing Report](TESTING_REPORT.md)
+
 ## Overview
 
 TaskFlow Pro is a project and work management system: tasks with priorities,
@@ -60,6 +64,14 @@ It began as a student DBMS project and was rebuilt in phases:
     dedicated assistant page plus contextual actions on project and task detail
     pages; every generation is stored pending review and no task is created,
     changed or reassigned until a reviewer explicitly accepts and applies it.
+12. **Phase 11** — quality, security and production deployment preparation:
+    isolated real-SQLite test harness and unit/integration/security/performance
+    suites (including an external-AI mock provider), fixes for defects found
+    during testing (missing-upload 404 handling, same-origin-only default CORS,
+    stricter production environment validation), online SQLite backup and
+    health-monitor scripts, systemd/nginx deployment templates, production
+    environment template and the complete documentation set (installation,
+    architecture, database, API, user guide, testing report, deployment guide).
 
 The original MySQL target has been replaced by **SQLite** so the system runs with
 no database server, no credentials and no setup beyond `npm install`. The reasoning
@@ -164,15 +176,19 @@ and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
 cd Task-Management-System-main
 npm install
 Copy-Item .env.example .env      # then set JWT_SECRET and SEED_ADMIN_PASSWORD
+npm run env:check                # validate configuration without starting
 npm run db:migrate               # creates data/taskflow.sqlite
-npm run db:seed                  # creates the first administrator
 npm run db:seed:reference        # permissions and role grants
+npm run db:seed                  # creates the first administrator
 npm run db:seed:demo             # OPTIONAL demo dataset
+npm run db:verify                # schema, indexes, triggers, integrity check
+npm test                         # isolated unit/integration/security/perf tests
 npm start                        # http://localhost:5000
 ```
 
 Full instructions, including verification and troubleshooting, are in
-[`docs/SETUP.md`](docs/SETUP.md).
+[`INSTALLATION.md`](INSTALLATION.md) and [`docs/SETUP.md`](docs/SETUP.md).
+Production deployment is covered in [`DEPLOYMENT_GUIDE.md`](DEPLOYMENT_GUIDE.md).
 
 ---
 
@@ -186,7 +202,8 @@ Full instructions, including verification and troubleshooting, are in
   managed on the Templates page and can seed a whole task tree in one step.
 * Administrators manage accounts; project managers and team leaders manage
   projects and tasks according to their permissions.
-* Viewers see and update only tasks they created or are assigned to.
+* Viewers have read-only access to shared projects and tasks in their
+  membership scope; they can only maintain their own profile/notification state.
 
 The canonical API is under `/api/v1`; interactive documentation lives in
 `backend/docs/openapi.yaml` and the human-readable summary in
@@ -209,12 +226,19 @@ Task-Management-System-main/
 │   ├── database/            migrations, seeds, migrate/seed/verify/schema, docs
 │   └── docs/                API, OpenAPI, architecture, migration notes
 ├── frontend/                static UI
+├── tests/                   isolated SQLite/Express harness + unit/integration/security/performance/deployment suites
+├── scripts/                 backup-database.js, check-health.js, check-env.js
+├── deploy/                  systemd/nginx/backup-timer/health-timer templates
 ├── data/                    SQLite database file (git-ignored)
 ├── uploads/                 runtime attachments (git-ignored)
-├── docs/                    Phase 0 audit + database decision record
+├── backups/                 online SQLite snapshots (git-ignored)
+├── docs/                    Phase 0 audit, setup, architecture and database decision records
 ├── archive/                 pristine copy of the original backend/database
+├── INSTALLATION.md, ARCHITECTURE.md, DATABASE_DOCUMENTATION.md, API_DOCUMENTATION.md,
+│   USER_GUIDE.md, TESTING_REPORT.md, DEPLOYMENT_GUIDE.md
 ├── package.json
 ├── .env.example
+├── .env.production.example
 └── .gitignore
 ```
 
@@ -232,7 +256,12 @@ Task-Management-System-main/
 | `npm run db:seed:demo` | opt-in demo dataset (requires `SEED_DEMO_PASSWORD`) |
 | `npm run db:schema` | regenerate `backend/database/schema.sql` from the live DB |
 | `npm run db:verify` | report schema, indexes, roles, views, triggers, integrity |
-| `npm run check` | syntax-check and load the app without opening a port |
+| `npm run check` | syntax-check server/scripts and load the app without opening a port |
+| `npm run env:check` | validate the active environment (production rules included) |
+| `npm test` | run all isolated test suites (unit, integration, security, performance, deployment) |
+| `npm run test:unit` / `test:integration` / `test:security` / `test:performance` / `test:deployment` | run one test category |
+| `npm run backup` | consistent online SQLite snapshot (`VACUUM INTO` + integrity check + retention) |
+| `npm run health:check` | check `/api/v1/health` and `/api/v1/health/ready` (exit 0/1) |
 
 ---
 
@@ -240,6 +269,14 @@ Task-Management-System-main/
 
 | Document | Contents |
 |---|---|
+| [`INSTALLATION.md`](INSTALLATION.md) | step-by-step install, first run, verification, troubleshooting |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | system context, modules, request/auth flow, frontend, AI and deployment topology |
+| [`DATABASE_DOCUMENTATION.md`](DATABASE_DOCUMENTATION.md) | SQLite schema, ER diagram, tables, constraints, views, migrations and backup |
+| [`API_DOCUMENTATION.md`](API_DOCUMENTATION.md) | API conventions, authentication, roles, endpoint summary and working examples |
+| [`USER_GUIDE.md`](USER_GUIDE.md) | role-based usage of projects, tasks, time, approvals, analytics, audit and AI |
+| [`TESTING_REPORT.md`](TESTING_REPORT.md) | Phase 11 test strategy, exact commands/results, bugs fixed and known limitations |
+| [`DEPLOYMENT_GUIDE.md`](DEPLOYMENT_GUIDE.md) | production configuration, HTTPS, hosting, uploads, backups/restore, logging and monitoring |
+| [`deploy/README.md`](deploy/README.md) | systemd, nginx, backup timer and health timer templates |
 | `docs/EXISTING_SYSTEM_AUDIT.md` | audit of the original project |
 | `docs/EXISTING_ARCHITECTURE.md` | how the original code was wired |
 | `docs/EXISTING_API_INVENTORY.md` | every original endpoint |
@@ -263,8 +300,12 @@ Task-Management-System-main/
 
 ## Future Improvements
 
-* Full task lifecycle and kanban transitions (Phase 5)
-* Drag-and-drop board with optimistic updates
-* Normalised tags exposed through the API
-* Pagination and filtering in the UI
-* PostgreSQL adapter for multi-instance deployments
+* Upgrade `zod` to v4, `nodemailer` to v11 and `node-cron`/`uuid` to remove the
+  remaining advisory warnings (see `TESTING_REPORT.md`; requires regression work).
+* Run the browser UI smoke suite against a real external AI provider and real
+  SMTP delivery in a staging environment.
+* Real PostgreSQL adapter for multi-instance deployments (SQLite is deliberately
+  single-host for this release).
+* Automated off-host backup replication and upload-directory malware scanning.
+* Replace the frontend's inline scripts with a nonce-based CSP to remove
+  `'unsafe-inline'` from script-src.
