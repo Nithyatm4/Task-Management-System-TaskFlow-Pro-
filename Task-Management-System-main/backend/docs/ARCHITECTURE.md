@@ -1,4 +1,4 @@
-﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-9)
+﻿# TaskFlow Pro â€” Backend Architecture (Phases 1-10)
 
 ## 1. Shape
 
@@ -350,6 +350,35 @@ delete, task approval request/decision, milestone lifecycle, and an explicit
 by `user_updated`). Rows written before the chain existed (NULL `record_hash`)
 are reported separately by `verifyChain()` as `legacy` and skipped, so old
 databases do not appear tampered with.
+
+### AI assistant (Phase 10)
+
+`modules/ai/` follows the same route -> controller -> service -> repository
+contract. It adds **no tables**: task plans, priority recommendations, deadline
+risk analyses, workload suggestions and summaries are stored as `ai_recommendations`
+rows with `kind` in `task_generation`, `priority`, `deadline_risk`, `workload`,
+`summary`. Migration `008_phase10_ai.sql` grants `ai:review` to `project_manager`
+on older databases and adds `idx_ai_recommendations_requester` for the daily
+quota and "my recommendations" access paths.
+
+| Concern | Implementation |
+|---|---|
+| Permissions | `ai:use`/`ai:review` open status, list and detail. Generation, review and apply require `ai:review`; service policies also enforce project manageability (`task_generation`), `task:create` on apply, task readability/updatability (`priority`), `time:read:any` (`workload`) and `project:read:any` for organisation-wide risk |
+| Visibility | `ai.policy.js` mirrors the project/task policy. Owners always see their rows; reviewers see rows whose project/task they can read (global workload needs `time:read:any` + `report:read:any`; global risk needs `project:read:any`). Unauthorised detail returns 404 |
+| Source honesty | With `AI_ENABLED=false` (default) generation runs `ai.local.js`, a deterministic rule engine, and stores `source: "local_rule_engine"`; with a provider configured it uses `ai.provider.js` and stores `source: "external_ai"`. Deadline risk stores deterministic `ruleBased` indicators and `aiPredictions` in separate fields; with no provider `aiPredictions.source` is `not_configured`. Workload/risk/summaries are advisory only and have no apply path |
+| Prompt/output bounds | `ai.prompts.js` builds static prompts from authorised, trimmed context. `ai.service.js` fits context to `AI_MAX_INPUT_CHARS` (marking `contextTruncated`), rejects over-limit prompts `422 AI_INPUT_TOO_LARGE`, caps task suggestions, and the provider adapter enforces timeout, `max_tokens`, raw response size and `completion_tokens` limits |
+| Output validation | `ai.output-validation.js` uses strict zod schemas plus semantic checks: bounded strings/arrays, known suggestion references, no duplicate/self/cyclic dependencies, dependency refs present, and risk prediction entity ids limited to the sent authorised context. Invalid output becomes safe `502 AI_INVALID_RESPONSE` (or `AI_RESPONSE_TOO_LARGE`), never raw provider text |
+| Secret handling | API key is read once from config and sent only in the Authorization header. Responses, DTOs, audit logs, audit summaries and status omit the key, base URL, prompts and raw provider bodies |
+| Quota | Stored recommendations requested by the caller since UTC midnight are counted before provider calls; `AI_DAILY_REQUEST_LIMIT` reached returns `429 AI_DAILY_LIMIT_REACHED` |
+| Human lifecycle | Generation inserts `pending`. Review by `ai:review` moves to `accepted` or `rejected` once. Apply only accepts `accepted` structured `task_generation` (selected refs) or `priority`. Both apply paths run status check + data mutation in one `db.transaction`, mark `applied`, and roll back completely on failure. Legacy/unstructured rows are readable and reviewable but return `409 RECOMMENDATION_INCOMPATIBLE` on apply; advisory kinds return `409 RECOMMENDATION_NOT_APPLICABLE` |
+| Audit | `ai_recommendation` is an allowed audit entity. Actions `ai_recommendation_generated`, `ai_recommendation_reviewed`, `ai_recommendation_applied` record identifiers, kind, source/model, status and usage metrics; activity logs use existing `created`/`updated` actions without prompts/output |
+| Frontend | `frontend/pages/ai-assistant.html` (sidebar entry gated on `ai:use` or `ai:review`) shows mode/source/limits/quota, generation forms, history filters, and a detail/review/apply panel. `project-detail.html` and `task-detail.html` embed the shared `assets/js/ai-ui.js` review panel for contextual generation, review and explicit apply. The local rule engine is labelled "not AI" and risk always separates rules from AI predictions |
+
+Provider failures used in testing map to safe codes: `AI_PROVIDER_ERROR`,
+`AI_PROVIDER_TIMEOUT`, `AI_INVALID_RESPONSE`, `AI_RESPONSE_TOO_LARGE`; no
+recommendation is stored for a failed generation and no fallback result is
+fabricated. Environment configuration is documented in `.env.example` and
+`docs/SETUP.md`.
 
 
 ## 6. Validation

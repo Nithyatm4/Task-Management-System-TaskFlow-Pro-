@@ -5,6 +5,7 @@
   <title>Task Detail – TaskFlow Pro</title>
   <link rel="stylesheet" href="/assets/css/style.css" />
   <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link rel="stylesheet" href="/assets/css/ai.css" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 </head>
 <body>
@@ -12,6 +13,7 @@
 <script src="/assets/js/api.js"></script>
 <script src="/assets/js/icons.js"></script>
 <script src="/assets/js/layout.js"></script>
+<script src="/assets/js/ai-ui.js"></script>
 <script>
 requireAuth();
 enforceMustChangePassword();
@@ -40,6 +42,9 @@ let task = null;
 let assignableUsers = [];
 let replyTo = null;
 const canApprove = hasPermission('task:approve');
+const canUseAiReview = hasPermission('ai:review');
+let aiTaskRec = null;
+let aiTaskLoading = false;
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => (
@@ -282,6 +287,15 @@ function render() {
       </div>
 
       <div>
+        ${canUseAiReview ? `
+        <div class="card ai-context-card ai-task-ai-card">
+          <div class="card-header">
+            <h4>${icon('sparkles', 15)} AI Assistant</h4>
+            <button class="btn btn-sm btn-primary" onclick="generateTaskAiPriority()">${icon('zap', 13)} Recommend priority</button>
+          </div>
+          <div class="ai-context-body" id="aiTaskBody"></div>
+        </div>` : ''}
+
         <div class="card">
           <div class="card-header"><h4>${icon('columns', 15)} Dependencies</h4></div>
           <div class="card-body" style="padding:16px 20px">
@@ -367,6 +381,7 @@ function render() {
 
   wireUpload();
   populatePickers();
+  if (canUseAiReview) renderTaskAiBody();
 }
 
 async function populatePickers() {
@@ -540,6 +555,86 @@ async function uploadFile(file) {
   fd.append('file', file);
   try { await api.upload(`/tasks/${taskId}/attachments`, fd); await loadTask(); }
   catch (e) { alert('Upload failed: ' + e.message); }
+}
+
+function taskAiError(error) {
+  AiUI.notify(AiUI.errorMessage(error), 'error');
+}
+
+function renderTaskAiBody() {
+  const body = document.getElementById('aiTaskBody');
+  if (!body) return;
+  if (!aiTaskRec) {
+    body.innerHTML = `<div class="ai-context-empty">${icon('shield-check', 16)}<div>Ask for a priority recommendation based on deadline, business priority, status, dependencies and project importance. Nothing changes until you review and apply it.</div></div>`;
+    return;
+  }
+  body.innerHTML = `
+    <div style="margin-bottom:8px;display:flex;justify-content:space-between;gap:8px;align-items:center">
+      <span class="text-muted ai-small">Task priority recommendation</span>
+      <button class="btn btn-sm btn-secondary" onclick="clearTaskAi()">Close</button>
+    </div>
+    ${AiUI.renderRecommendation(aiTaskRec, {
+      canReview: canUseAiReview,
+      reviewFn: 'reviewTaskAi',
+      applyFn: 'applyTaskAi',
+      noteId: 'aiTaskReviewNote',
+      selectable: false,
+    })}`;
+}
+
+function clearTaskAi() {
+  aiTaskRec = null;
+  renderTaskAiBody();
+}
+
+async function generateTaskAiPriority() {
+  if (aiTaskLoading) return;
+  aiTaskLoading = true;
+  const body = document.getElementById('aiTaskBody');
+  if (body) body.innerHTML = '<div class="loading">Generating priority recommendation…</div>';
+  try {
+    const rec = await apiV1.post(`/ai/tasks/${taskId}/priority`, {});
+    aiTaskRec = rec;
+    renderTaskAiBody();
+    AiUI.notify(`Priority recommendation #${rec.id} generated (${rec.source === 'external_ai' ? 'external AI' : 'local rule engine'}). Review it before applying.`, 'success');
+  } catch (error) {
+    renderTaskAiBody();
+    taskAiError(error);
+  } finally {
+    aiTaskLoading = false;
+  }
+}
+
+async function reviewTaskAi(decision) {
+  if (!aiTaskRec) return;
+  const noteEl = document.getElementById('aiTaskReviewNote');
+  const note = noteEl ? noteEl.value.trim() : '';
+  if (note.length > 500) return taskAiError(new Error('Review note must be 500 characters or fewer.'));
+  const body = { decision };
+  if (note) body.note = note;
+  try {
+    aiTaskRec = await apiV1.post(`/ai/recommendations/${aiTaskRec.id}/review`, body);
+    renderTaskAiBody();
+    AiUI.notify(`Recommendation #${aiTaskRec.id} ${decision === 'accept' ? 'accepted' : 'rejected'} by human review.`, 'success');
+  } catch (error) {
+    taskAiError(error);
+  }
+}
+
+async function applyTaskAi() {
+  if (!aiTaskRec) return;
+  const rec = aiTaskRec;
+  if (rec.status !== 'accepted') return taskAiError(new Error('Only an accepted recommendation can be applied.'));
+  if (!rec.structured || rec.kind !== 'priority') return taskAiError(new Error('This recommendation is advisory only and cannot be applied.'));
+  if (!confirm(`Apply suggested priority "${rec.result?.suggestedPriority}" to this task?`)) return;
+  try {
+    const result = await apiV1.post(`/ai/recommendations/${rec.id}/apply`, {});
+    aiTaskRec = result.recommendation;
+    AiUI.notify(`Priority recommendation #${rec.id} applied to this task.`, 'success');
+    await loadTask();
+  } catch (error) {
+    taskAiError(error);
+  }
 }
 
 loadTask();

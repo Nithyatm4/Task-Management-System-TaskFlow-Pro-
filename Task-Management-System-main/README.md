@@ -52,6 +52,14 @@ It began as a student DBMS project and was rebuilt in phases:
     self-approval, rejection with resubmission), a tamper-evident hash-chained
     audit trail with integrity verification, a unified approval history and an
     administrator audit dashboard.
+11. **Phase 10** — AI assistant with human approval: task-plan generation
+    (tasks, subtasks, descriptions, dependencies, estimates, priorities),
+    priority recommendations with explanations, deadline risk analysis that
+    keeps deterministic rule indicators separate from optional external AI
+    predictions, advisory-only workload suggestions and project summaries. A
+    dedicated assistant page plus contextual actions on project and task detail
+    pages; every generation is stored pending review and no task is created,
+    changed or reassigned until a reviewer explicitly accepts and applies it.
 
 The original MySQL target has been replaced by **SQLite** so the system runs with
 no database server, no credentials and no setup beyond `npm install`. The reasoning
@@ -105,6 +113,20 @@ and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
 * Audit & approvals dashboard for administrators: filterable hash-chained audit
   log, integrity verification, privileged-activity summary and a unified
   approval history across tasks, projects, milestones and timesheets (Phase 9)
+* AI assistant (Phase 10): `/pages/ai-assistant.html` (permission-gated sidebar
+  entry) plus contextual actions in project and task detail pages
+  * Human-in-the-loop lifecycle: every generation is stored as `pending`; a
+    reviewer with `ai:review` accepts or rejects it; only accepted task plans
+    (selected suggestions) and priority changes can be applied, in one audited
+    transaction. Advisory kinds (risk, workload, summaries) can never be applied
+    and workload suggestions never reassign anyone
+  * Honest sourcing: with `AI_ENABLED=false` (default) generation runs a
+    deterministic local rule engine labelled `local_rule_engine`; with an
+    OpenAI-compatible provider configured, outputs are still schema-validated,
+    bounded by input/output/time limits and labelled `external_ai`. Deadline
+    risk always shows rule-based indicators separately from AI predictions
+  * Per-user daily generation quota, safe provider error mapping, no prompts,
+    raw provider responses or API keys stored in audit/log records
 * Comments (with threaded replies), `@email` mentions and file attachments
 * In-app notifications with deduplication, per-event in-app/e-mail preferences,
   a notification history page and live Socket.IO pushes (Phase 7)
@@ -180,7 +202,7 @@ Task-Management-System-main/
 │   ├── server.js            bootstrap, fail-fast, graceful shutdown
 │   ├── app.js               Express assembly
 │   ├── config/              env validation, SQLite handle, logger
-│   ├── modules/             auth, users, departments, projects, tasks, time, teams, notifications, analytics, audit, health
+│   ├── modules/             auth, users, departments, projects, tasks, time, teams, notifications, analytics, audit, ai, health
 │   ├── middleware/          auth, authorization, validation, errors, uploads
 │   ├── services/            audit, notifications, email, storage
 │   ├── jobs/                deadline reminders

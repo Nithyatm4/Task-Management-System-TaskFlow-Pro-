@@ -52,6 +52,9 @@ Then edit `.env`:
 | `SEED_DEMO_PASSWORD` | for demo seeding | ≥ 8 chars; local development only |
 | `EMAIL_ENABLED` | no | default `false`. When `false`, notifications are in-app only and every e-mail send is a logged no-op |
 | `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_SECURE`, `EMAIL_USER`, `EMAIL_PASS`, `EMAIL_FROM` | for e-mail | required only when `EMAIL_ENABLED=true` (`EMAIL_HOST` is mandatory); the transport is verified at startup and failures never break a request |
+| `AI_ENABLED` | no | default `false`. When `false`, no external AI provider is called: generation uses the deterministic local rule engine and results are labelled `local_rule_engine` (never presented as AI output) |
+| `AI_PROVIDER`, `AI_API_BASE_URL`, `AI_API_KEY`, `AI_MODEL` | when `AI_ENABLED=true` | provider must be `openai-compatible`; base URL must be a valid http(s) URL; model and API key are required. The key is sent only in the provider Authorization header and never returned, logged, stored or committed |
+| `AI_TIMEOUT_MS`, `AI_MAX_INPUT_CHARS`, `AI_MAX_OUTPUT_TOKENS`, `AI_MAX_TASKS_PER_GENERATION`, `AI_DAILY_REQUEST_LIMIT` | no | bounded defaults: `15000` ms, `12000` prompt chars, `1200` output tokens, `8` task suggestions per plan, `50` stored recommendations per user per UTC day (quota is checked before provider calls) |
 
 The app **refuses to start** if a required variable is missing, and it tells you
 which ones in one block. This is deliberate: the original build started happily
@@ -66,12 +69,14 @@ npm run db:migrate
 ```
 
 Creates the database **file** if it does not exist, applies every migration
-(`001`–`007`), and records it in a `schema_migrations` ledger. Safe to re-run and
+(`001`–`008`), and records it in a `schema_migrations` ledger. Safe to re-run and
 safe on an existing file.
 
 The result is 30 tables, 5 reporting views and 20 triggers. Migration `007`
 adds `project_milestones` for Phase 9; milestone approvals reuse the existing
-`task_approvals` table.
+`task_approvals` table. Migration `008` adds the `ai:review` grant for
+`project_manager` on older databases and the `idx_ai_recommendations_requester`
+index for recommendation quota/history lookups.
 
 ## 4. Seed
 
@@ -246,6 +251,37 @@ Expected output:
   lifecycle and explicit role changes are all written to the hash-chained
   `audit_logs` trail in addition to the human-readable activity feed.
 
+### AI assistant (Phase 10)
+
+* `/pages/ai-assistant.html` (sidebar → **AI Assistant**, visible with `ai:use`
+  or `ai:review`) shows the active mode/source, limits and today's quota, then
+  provides generation forms, a filterable recommendation history and a
+  detail/review/apply panel. People without `ai:review` can only view
+  recommendations visible to them.
+* Contextual actions are embedded in `/pages/project-detail.html` (generate a
+  task plan, project summary or deadline risk analysis for that project) and
+  `/pages/task-detail.html` (recommend a priority for that task). They use the
+  same review panel and permission gates.
+* Human-in-the-loop: every generated recommendation starts `Pending human
+  review`; a reviewer records an optional note and accepts or rejects it once.
+  Accepting changes no data. Accepted task plans let the reviewer tick selected
+  suggestions and click Apply to create tasks/subtasks/dependencies in one
+  transaction; accepted priority recommendations have a separate Apply button.
+  Applying twice is refused and failed transactions roll back completely.
+* Advisory results (deadline risk, workload, project summary) can be reviewed
+  but never applied. Workload recommendations never reassign anyone.
+* Honest sourcing: with `AI_ENABLED=false` (default) results show **Local rule
+  engine — not AI** (`local_rule_engine`). With an external provider configured
+  results show **External AI output**; deadline risk still displays
+  **Rule-based indicators** (deterministic, not AI) separately from **AI
+  predictions**, and an unconfigured provider shows AI predictions as not
+  generated.
+* Provider errors (`AI_PROVIDER_ERROR`, `AI_PROVIDER_TIMEOUT`,
+  `AI_INVALID_RESPONSE`, `AI_RESPONSE_TOO_LARGE`), oversized inputs
+  (`AI_INPUT_TOO_LARGE`, `422`) and the daily quota
+  (`AI_DAILY_LIMIT_REACHED`, `429`) are shown as safe messages in the UI. No
+  prompt, raw provider output or API key is stored in the database or logs.
+
 Open <http://localhost:5000> and sign in with the seeded account.
 
 If the schema is missing the process exits with:
@@ -350,6 +386,15 @@ transient). See `docs/DATABASE_SQLITE.md`.
 - The SQLite file contains password hashes and all business data. Restrict it to
   the account that runs the service; it is never served by the HTTP layer.
 - `EMAIL_ENABLED=false` is safe: notifications stay in-app.
+- `AI_ENABLED=false` is safe and default: the assistant uses only the local
+  deterministic rule engine. When enabling an external provider, keep
+  `AI_API_KEY` only in `.env` (never in frontend code or commits), use an
+  https `AI_API_BASE_URL`, and keep the input/output/timeout/daily-quota bounds
+  configured. Only authorised, trimmed project/task context is sent; prompts,
+  raw outputs and keys are not written to audit or application logs.
+- Treat generated AI output as untrusted input until validated: schema and
+  semantic validation run before storage, and nothing is saved or applied
+  without explicit human review and an Apply action.
 - Rate limits default to 300 requests / 15 min / IP, and 10 failed auth attempts /
   15 min / IP. Tune with the `RATE_LIMIT_*` variables.
 - Uploads are capped at 10 MB and validated by content, but they are still

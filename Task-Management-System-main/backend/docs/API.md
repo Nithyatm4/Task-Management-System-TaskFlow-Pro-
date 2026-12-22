@@ -1,4 +1,4 @@
-# TaskFlow Pro — API Reference (v1, Phases 1–9)
+# TaskFlow Pro — API Reference (v1, Phases 1–10)
 
 Base URL: `http://localhost:5000/api/v1`
 
@@ -952,7 +952,8 @@ without seeing the governance log.
 | GET | `/audit/approvals` | `audit:read` **or** `approval:decide` | `page`, `limit`, `entity_type`, `status`, `requested_by`, `approver_id`, `from`, `to`; unified history with an `entityLabel` |
 
 Log `entity_type` values: `task`, `project`, `project_milestone`, `user`, `team`,
-`department`, `timesheet`, `time_entry`, `session`, `comment`, `attachment`.
+`department`, `timesheet`, `time_entry`, `session`, `comment`, `attachment`,
+`ai_recommendation`.
 Approval history accepts `task`, `project`, `project_milestone` and
 `timesheet`. Rows written before the hash chain existed have a NULL
 `record_hash`: they are reported as `legacy` and skipped by verification rather
@@ -960,7 +961,97 @@ than treated as tampering.
 
 Coverage added in Phase 9: task create/update/reassign/deadline/status/delete,
 task approval request/decision, the milestone lifecycle and an explicit
-`user_role_changed` action.
+`user_role_changed` action. Phase 10 adds `ai_recommendation_generated`,
+`ai_recommendation_reviewed` and `ai_recommendation_applied` audit actions; AI
+audit rows store identifiers, status, source/model and usage only — never
+prompts, raw provider output, API keys or provider URLs.
+
+---
+
+## AI assistant (Phase 10)
+
+Mounted at `/api/v1/ai` (and legacy `/api/ai`). The assistant is implemented in
+`modules/ai/` and reuses the existing `ai_recommendations` table with kinds
+`task_generation`, `priority`, `deadline_risk`, `workload` and `summary`.
+Migration `008_phase10_ai.sql` grants `ai:review` to `project_manager` on older
+databases and adds `idx_ai_recommendations_requester`. Users holding only
+`ai:use` can inspect status and recommendations visible to them; generating,
+reviewing and applying require `ai:review` plus the resource-level policies
+below.
+
+### Modes and safety
+
+| Condition | Behaviour |
+|---|---|
+| `AI_ENABLED=false` (default) | No external call. Generation uses the deterministic local rule engine and stores `source: "local_rule_engine"`; UI labels it "not AI". Results are still stored pending human review |
+| `AI_ENABLED=true` | Calls an OpenAI-compatible `POST {AI_API_BASE_URL}/chat/completions` with `AI_MODEL` and `AI_API_KEY` (key sent only in the `Authorization` header, never logged, returned or stored). Results are schema-validated and stored `source: "external_ai"`. Provider failures return an error and store nothing; there is no silent fallback to fake AI output |
+| Input bound | Total system + user prompt characters must fit `AI_MAX_INPUT_CHARS`; contexts are deterministically trimmed to fit and flagged `contextTruncated`. If the built prompt still exceeds the limit the request fails `422 AI_INPUT_TOO_LARGE` before calling the provider |
+| Output bound | Provider request sets `max_tokens: AI_MAX_OUTPUT_TOKENS`; responses larger than the configured character bound or with `finish_reason: "length"` or reported `completion_tokens > AI_MAX_OUTPUT_TOKENS` are rejected, as is output with invalid JSON or a mismatched schema. Task suggestions are capped by `AI_MAX_TASKS_PER_GENERATION` |
+| Timeout | `AI_TIMEOUT_MS` aborts the provider request; mapped to `AI_PROVIDER_TIMEOUT` |
+| Quota | Counts stored recommendations requested by the caller since UTC day start; `AI_DAILY_REQUEST_LIMIT` is checked before any provider call and over-limit returns `429 AI_DAILY_LIMIT_REACHED` |
+
+Provider error codes: `AI_PROVIDER_ERROR` (`502`, HTTP/network failure),
+`AI_PROVIDER_TIMEOUT` (`502`), `AI_INVALID_RESPONSE` (`502`, invalid JSON/empty/
+truncated/schema validation failure), `AI_RESPONSE_TOO_LARGE` (`502`).
+Messages are stable and never echo provider bodies, prompts, keys or raw values.
+
+### Lifecycle and human approval
+
+Every generate endpoint inserts a `pending` recommendation and returns `201`.
+Generation never creates tasks, changes priorities or assignments, or modifies
+projects. A recommendation DTO includes `structured` (false for legacy/demo
+shapes), `source`, `status`, `requiredPermission`, `result`, `reviewedBy`,
+`reviewedAt`, `reviewNote`, `application` (after apply), `notice`,
+`contextTruncated`, `model`, `usage` and `scope`.
+
+1. `POST /ai/recommendations/:id/review` by a reviewer who can view the row:
+   `pending` -> `accepted` (for possible apply) or `rejected`. Already reviewed
+   rows return `409 RECOMMENDATION_ALREADY_REVIEWED`. Accepting alone changes no
+   task/project data.
+2. `POST /ai/recommendations/:id/apply` requires `status = accepted`.
+   - `task_generation`: body `{ "refs": ["T1", "T2"] }` selects stored task
+     suggestion refs. Unknown, duplicated or prerequisite-missing refs are
+     rejected (`422 UNKNOWN_SUGGESTION_REF`, `422 DUPLICATE_APPLY_REF`,
+     `422 DEPENDENCY_NOT_SELECTED`). The project must still be manageable
+     (`PROJECT_ACCESS_DENIED`/`PROJECT_NOT_FOUND`) and not archived
+     (`409 PROJECT_ARCHIVED`); the caller also needs `task:create`. In one
+     transaction it creates unassigned `todo` tasks, their subtasks and
+     finish-to-start dependencies, and marks the recommendation `applied`.
+     Failure rolls the whole transaction back (recommendation stays `accepted`).
+     Response `{ recommendation, application: { taskCount, subtaskCount,
+     dependencyCount, createdTasks: [{ taskId, title, subtaskIds }] } }`.
+   - `priority`: body `{}` or omitted; requires task read/update access and an
+     unarchived task. Updates `tasks.priority` and marks the recommendation
+     `applied` in one transaction, including the no-change case. Response
+     `{ recommendation, application: { taskId, previousPriority, newPriority,
+     changed } }`; duplicate apply returns `409 RECOMMENDATION_ALREADY_APPLIED`.
+   - `deadline_risk`, `workload` and `summary` are advisory only and return
+     `409 RECOMMENDATION_NOT_APPLICABLE`.
+   - Legacy/unstructured or materially invalid stored output returns
+     `409 RECOMMENDATION_INCOMPATIBLE`; non-accepted/refused states return
+     `409 RECOMMENDATION_NOT_ACCEPTED` / `RECOMMENDATION_REJECTED` /
+     `RECOMMENDATION_ALREADY_APPLIED`.
+
+### Endpoints
+
+| Method | Path | Gate + scope | Notes |
+|---|---|---|---|
+| GET | `/ai/status` | `ai:use` or `ai:review` | `mode` (`local`/`external`), `provider`, `model`, `notice`, `limits`, `quota { dailyLimit, usedToday, remainingToday, resetsAt }` and caller `permissions`. Never exposes the API key or base URL |
+| GET | `/ai/recommendations` | `ai:use` or `ai:review` | `kind`, `status`, `project_id`, `task_id`, `limit` (1-50, default 20), `offset` (>=0). Callers see their own rows; `ai:review` holders also see rows in projects/tasks they can read (and global workload/risk rows only with the matching read permissions). Unauthorised rows are absent |
+| GET | `/ai/recommendations/:id` | `ai:use` or `ai:review` + view policy | Own row or reviewer-visible row; otherwise `404 RECOMMENDATION_NOT_FOUND` (enumeration defence) |
+| POST | `/ai/recommendations/:id/review` | `ai:review` + view policy | `{ decision: "accept" \| "reject", note?: string }`; `note` max 500 chars; returns updated recommendation |
+| POST | `/ai/recommendations/:id/apply` | `ai:review` + resource policy | See lifecycle above |
+| POST | `/ai/projects/:id/tasks/generate` | `ai:review`; project must be manageable; `task:create` | `{ description: string (5-5000 chars), focus?: string (<=200) }`. Returns pending `task_generation`; `result.suggestions[]` carries `ref`, `title`, `description`, `priority`, `estimatedHours`, `dueDate`, `subtasks[]`, `dependsOn[]`. Project must not be archived |
+| POST | `/ai/projects/:id/summary` | `ai:review`; project readable | `{ focus?: string (<=200) }`; `result` has `completedWork[]`, `pendingTasks[]`, `blockers[]`, `progressReport`, `suggestedNextActions[]`. Task context is limited to tasks the caller may read. Advisory summary |
+| POST | `/ai/tasks/:id/priority` | `ai:review`; task readable | No required body. `result` includes current/suggested priority, `changeRecommended`, `score` (rule score /10), `explanation[]`, `signals` (status, due/overdue days, effort, dependencies, project importance/progress) and for external runs the separate `ruleBaseline`. Archived tasks return `409 TASK_ARCHIVED` |
+| POST | `/ai/workload-recommendations` | `ai:review` + `time:read:any` | `{ project_id?, task_id?, week_start? (YYYY-MM-DD) }`. Requires readable project/task; task must be open and belong to the selected project (`409 TASK_NOT_OPEN`, `422 TASK_PROJECT_MISMATCH`). `week_start` normalises to Monday. `result` has `summary`, `week`, `reviewed`, `assumptions`, `recommendations[]` (task demand, current assignee, candidate suggestions with capacity/utilization/reasons). Uses recorded capacity and skills when available, and in this schema uses job-title keywords as an explicitly labelled proxy. Never mutates assignments |
+| POST | `/ai/risk-analysis` | `ai:review`; project readable for project scope, `project:read:any` for global | `{ project_id?: number }`. `result.ruleBased` is always computed deterministically (`source: "deterministic_rules"`) from dates, status, dependencies, estimates/logged effort, activity and overdue milestones. `result.aiPredictions` is either `source: "not_configured"` with an empty list or `source: "external_ai"` with validated predictions and `ruleRiskLevel` alongside each, with out-of-scope entity ids rejected. Predictions and rule indicators are stored/shown in separate sections |
+
+Scope violation codes: `PROJECT_ACCESS_DENIED`/`TASK_ACCESS_DENIED`,
+`AI_WORKLOAD_FORBIDDEN` (missing `time:read:any`), `AI_GLOBAL_SCOPE_FORBIDDEN`
+(global risk without `project:read:any`), plus 404 for unreadable projects/tasks.
+AI audit actions: `ai_recommendation_generated`, `ai_recommendation_reviewed`,
+`ai_recommendation_applied`.
 
 ---
 

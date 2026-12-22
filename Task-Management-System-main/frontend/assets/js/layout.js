@@ -15,6 +15,7 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
   const canSeeTime = hasPermission('time:read:own') || hasPermission('time:read:any');
   const canSeeAudit = hasPermission('audit:read');
   const canSeeApprovals = canSeeAudit || hasPermission('approval:decide');
+  const canSeeAi = hasPermission('ai:use') || hasPermission('ai:review');
 
   const collaborationLinks = `
     <div class="nav-section-title">Collaboration</div>
@@ -85,6 +86,10 @@ function renderLayout(pageTitle, pageSubtitle, activePage) {
         <div class="nav-item ${activePage === 'analytics' ? 'active' : ''}" onclick="navigate('analytics')">
           <span class="nav-icon">${icon('bar-chart', 17)}</span><span class="nav-label">Analytics</span>
         </div>
+        ${canSeeAi ? `
+        <div class="nav-item ${activePage === 'ai-assistant' ? 'active' : ''}" onclick="navigate('ai-assistant')">
+          <span class="nav-icon">${icon('sparkles', 17)}</span><span class="nav-label">AI Assistant</span>
+        </div>` : ''}
         <div class="nav-item ${activePage === 'activity' ? 'active' : ''}" onclick="navigate('activity')">
           <span class="nav-icon">${icon('activity', 17)}</span><span class="nav-label">Activity Log</span>
         </div>
@@ -162,6 +167,7 @@ function navigate(page) {
     tasks:      '/pages/tasks.html',
     kanban:     '/pages/kanban.html',
     analytics:  '/pages/analytics.html',
+    'ai-assistant': '/pages/ai-assistant.html',
     activity:   '/pages/activity.html',
     projects:   '/pages/projects.html',
     timesheets: '/pages/timesheets.html',

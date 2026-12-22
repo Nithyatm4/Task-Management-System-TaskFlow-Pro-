@@ -5,6 +5,7 @@
   <title>Project Details – TaskFlow Pro</title>
   <link rel="stylesheet" href="/assets/css/style.css" />
   <link rel="stylesheet" href="/assets/css/manage.css" />
+  <link rel="stylesheet" href="/assets/css/ai.css" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 </head>
 <body>
@@ -55,6 +56,7 @@
 <script src="/assets/js/api.js"></script>
 <script src="/assets/js/icons.js"></script>
 <script src="/assets/js/layout.js"></script>
+<script src="/assets/js/ai-ui.js"></script>
 <script>
 requireAuth();
 enforceMustChangePassword();
@@ -66,10 +68,13 @@ const canManageMembers = hasPermission('project:manage_members');
 const canAssignTasks = hasPermission('task:create');
 const canRequestApproval = hasPermission('approval:request');
 const canDecideApproval = hasPermission('approval:decide');
+const canUseAiReview = hasPermission('ai:review');
 
 let project = null;
 let members = [];
 let milestones = [];
+let aiContextRec = null;
+let aiContextMode = null;
 
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 function openModal(id) { document.getElementById(id).classList.add('open'); }
@@ -177,6 +182,22 @@ function render() {
       </div>
     </div>
 
+    ${canUseAiReview ? `
+    <div class="card ai-context-card" id="aiContextCard">
+      <div class="card-header">
+        <h4>${icon('sparkles', 15)} AI Assistant</h4>
+        <div class="ai-context-actions">
+          <button class="btn btn-sm btn-primary" onclick="openProjectAiForm('tasks')">${icon('list', 13)} Generate task plan</button>
+          <button class="btn btn-sm btn-secondary" onclick="openProjectAiForm('summary')">${icon('file-text', 13)} Project summary</button>
+          <button class="btn btn-sm btn-secondary" onclick="runProjectAiRisk()">${icon('alert-circle', 13)} Analyze deadline risk</button>
+          <a class="btn btn-sm btn-secondary" href="/pages/ai-assistant.html">${icon('external-link', 13)} Open assistant</a>
+        </div>
+      </div>
+      <div class="ai-context-body" id="aiContextBody">
+        <div class="ai-context-empty">${icon('shield-check', 16)}<div>Generate a human-reviewed task plan, project summary or deadline risk analysis using this project's authorised data. Nothing is saved until you accept and apply a recommendation.</div></div>
+      </div>
+    </div>` : ''}
+
     <div class="card">
       <div class="card-header">
         <h4>${icon('users', 15)} Project Members</h4>
@@ -200,6 +221,7 @@ function render() {
         <a href="/pages/create-task.html" class="btn btn-sm btn-secondary">Create Task</a>
       </div>` : ''}
     </div>`;
+  if (canUseAiReview) renderProjectAiBody();
 }
 
 const ROLE_BADGE = { manager: 'badge-done', lead: 'badge-inprogress', member: 'badge-todo', viewer: 'badge-low' };
@@ -417,6 +439,171 @@ async function removeMember(userId) {
     await apiV1.delete(`/projects/${projectId}/members/${userId}`);
     await loadMembers();
   } catch (e) { alert(e.message); }
+}
+
+function projectAiError(error) {
+  AiUI.notify(AiUI.errorMessage(error), 'error');
+}
+
+function renderProjectAiBody() {
+  const body = document.getElementById('aiContextBody');
+  if (!body) return;
+  if (!aiContextRec) {
+    body.innerHTML = `<div class="ai-context-empty">${icon('shield-check', 16)}<div>Generate a human-reviewed task plan, project summary or deadline risk analysis using this project's authorised data. Nothing is saved until you accept and apply a recommendation.</div></div>`;
+    return;
+  }
+  body.innerHTML = `
+    <div style="margin-bottom:10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">
+      <span class="text-muted ai-small">Contextual recommendation for ${esc(project.name)}</span>
+      <button class="btn btn-sm btn-secondary" onclick="clearProjectAiContext()">Close</button>
+    </div>
+    ${AiUI.renderRecommendation(aiContextRec, {
+      canReview: canUseAiReview,
+      reviewFn: 'reviewProjectAi',
+      applyFn: 'applyProjectAi',
+      noteId: 'aiProjectReviewNote',
+      selectable: true,
+    })}`;
+}
+
+function clearProjectAiContext() {
+  aiContextRec = null;
+  aiContextMode = null;
+  renderProjectAiBody();
+}
+
+function openProjectAiForm(mode) {
+  const body = document.getElementById('aiContextBody');
+  if (!body) return;
+  aiContextMode = mode;
+  if (mode === 'tasks') {
+    body.innerHTML = `<div class="ai-context-form">
+      <div class="form-group">
+        <label for="aiProjectDescription">Project description *</label>
+        <textarea id="aiProjectDescription" rows="3" maxlength="5000" placeholder="Describe scope, deliverables, constraints and success criteria…">${esc(project.description || '')}</textarea>
+      </div>
+      <div class="form-group">
+        <label for="aiProjectFocus">Focus (optional)</label>
+        <input id="aiProjectFocus" maxlength="200" placeholder="e.g. security readiness and customer onboarding" />
+      </div>
+      <p class="ai-form-hint">${icon('shield-check', 12)} Suggested tasks, subtasks, dependencies, effort and priorities are stored as a pending recommendation. You must review and accept before selecting suggestions to apply.</p>
+      <div class="ai-context-actions-row">
+        <button class="btn btn-sm btn-primary" id="aiProjectGenerateBtn" onclick="submitProjectAi()">${icon('sparkles', 13)} Generate task plan</button>
+        <button class="btn btn-sm btn-secondary" onclick="cancelProjectAiForm()">Cancel</button>
+      </div>
+    </div>`;
+  } else {
+    body.innerHTML = `<div class="ai-context-form">
+      <div class="form-group">
+        <label for="aiProjectFocus">Summary focus (optional)</label>
+        <input id="aiProjectFocus" maxlength="200" placeholder="e.g. release readiness, blockers or next actions" />
+      </div>
+      <p class="ai-form-hint">${icon('shield-check', 12)} Summarises completed work, pending tasks, blockers, progress and suggested next actions from project data you are authorised to read. The result is advisory.</p>
+      <div class="ai-context-actions-row">
+        <button class="btn btn-sm btn-primary" id="aiProjectGenerateBtn" onclick="submitProjectAi()">${icon('sparkles', 13)} Generate summary</button>
+        <button class="btn btn-sm btn-secondary" onclick="cancelProjectAiForm()">Cancel</button>
+      </div>
+    </div>`;
+  }
+}
+
+function cancelProjectAiForm() {
+  aiContextMode = null;
+  renderProjectAiBody();
+}
+
+async function submitProjectAi() {
+  if (!aiContextMode) return;
+  const btn = document.getElementById('aiProjectGenerateBtn');
+  const focusEl = document.getElementById('aiProjectFocus');
+  const focus = focusEl ? focusEl.value.trim() : '';
+  if (aiContextMode === 'tasks') {
+    const descEl = document.getElementById('aiProjectDescription');
+    const description = descEl ? descEl.value.trim() : '';
+    if (description.length < 5) return projectAiError(new Error('Describe the project in at least 5 characters.'));
+    if (btn) btn.disabled = true;
+    try {
+      const body = { description };
+      if (focus) body.focus = focus;
+      const rec = await apiV1.post(`/ai/projects/${projectId}/tasks/generate`, body);
+      aiContextMode = null;
+      aiContextRec = rec;
+      renderProjectAiBody();
+      AiUI.notify(`Task plan #${rec.id} generated (${rec.source === 'external_ai' ? 'external AI' : 'local rule engine'}). Review it before applying.`, 'success');
+    } catch (error) {
+      projectAiError(error);
+      if (btn) btn.disabled = false;
+    }
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const body = {};
+    if (focus) body.focus = focus;
+    const rec = await apiV1.post(`/ai/projects/${projectId}/summary`, body);
+    aiContextMode = null;
+    aiContextRec = rec;
+    renderProjectAiBody();
+    AiUI.notify(`Project summary #${rec.id} generated. It is advisory and requires human review.`, 'success');
+  } catch (error) {
+    projectAiError(error);
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runProjectAiRisk() {
+  const body = document.getElementById('aiContextBody');
+  if (body) body.innerHTML = '<div class="loading">Analyzing deadline risk…</div>';
+  try {
+    const rec = await apiV1.post('/ai/risk-analysis', { project_id: projectId });
+    aiContextRec = rec;
+    aiContextMode = null;
+    renderProjectAiBody();
+    AiUI.notify(`Deadline risk analysis #${rec.id} generated. Rule-based indicators and AI predictions are shown separately.`, 'success');
+  } catch (error) {
+    renderProjectAiBody();
+    projectAiError(error);
+  }
+}
+
+async function reviewProjectAi(decision) {
+  if (!aiContextRec) return;
+  const noteEl = document.getElementById('aiProjectReviewNote');
+  const note = noteEl ? noteEl.value.trim() : '';
+  if (note.length > 500) return projectAiError(new Error('Review note must be 500 characters or fewer.'));
+  const body = { decision };
+  if (note) body.note = note;
+  try {
+    aiContextRec = await apiV1.post(`/ai/recommendations/${aiContextRec.id}/review`, body);
+    renderProjectAiBody();
+    AiUI.notify(`Recommendation #${aiContextRec.id} ${decision === 'accept' ? 'accepted' : 'rejected'} by human review.`, 'success');
+  } catch (error) {
+    projectAiError(error);
+  }
+}
+
+async function applyProjectAi() {
+  if (!aiContextRec) return;
+  const rec = aiContextRec;
+  if (rec.status !== 'accepted') return projectAiError(new Error('Only an accepted recommendation can be applied.'));
+  if (!rec.structured || rec.kind !== 'task_generation') {
+    return projectAiError(new Error('This recommendation is advisory only and cannot be applied.'));
+  }
+  const refs = AiUI.collectRefs('#aiContextBody');
+  if (!refs.length) return projectAiError(new Error('Select at least one suggested task to apply.'));
+  if (!confirm(`Apply ${refs.length} selected task suggestion(s) to ${project.name}? This will create real tasks.`)) return;
+  try {
+    const result = await apiV1.post(`/ai/recommendations/${rec.id}/apply`, { refs });
+    aiContextRec = result.recommendation;
+    AiUI.notify(`Recommendation #${rec.id} applied: ${result.application.taskCount} task(s) created.`, 'success');
+    try {
+      project = await apiV1.get(`/projects/${projectId}`);
+    } catch (_) { /* keep current project data if refresh fails */ }
+    render();
+    loadTasks();
+  } catch (error) {
+    projectAiError(error);
+  }
 }
 
 init();

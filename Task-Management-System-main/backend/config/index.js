@@ -98,6 +98,42 @@ if (emailEnabled && !str('EMAIL_HOST')) {
   errors.push('EMAIL_ENABLED=true requires EMAIL_HOST (and usually EMAIL_USER/EMAIL_PASS)');
 }
 
+// AI assistant. Disabled by default: with no provider configured the assistant
+// runs its deterministic local rule engine and labels results accordingly.
+const aiEnabled = bool('AI_ENABLED', false);
+const aiProvider = str('AI_PROVIDER', 'openai-compatible') || 'openai-compatible';
+const aiBaseUrl = str('AI_API_BASE_URL', 'https://api.openai.com/v1') || '';
+const aiApiKey = str('AI_API_KEY', '') || '';
+const aiModel = str('AI_MODEL', 'gpt-4o-mini') || '';
+
+function boundedInt(name, fallback, min, max) {
+  const value = int(name, fallback);
+  if (value < min || value > max) {
+    errors.push(`${name} must be between ${min} and ${max} (got ${value})`);
+    return fallback;
+  }
+  return value;
+}
+
+const aiTimeoutMs = boundedInt('AI_TIMEOUT_MS', 15_000, 1000, 120_000);
+const aiMaxInputChars = boundedInt('AI_MAX_INPUT_CHARS', 12_000, 512, 100_000);
+const aiMaxOutputTokens = boundedInt('AI_MAX_OUTPUT_TOKENS', 1_200, 64, 8_192);
+const aiMaxTasksPerGeneration = boundedInt('AI_MAX_TASKS_PER_GENERATION', 8, 1, 30);
+const aiDailyRequestLimit = boundedInt('AI_DAILY_REQUEST_LIMIT', 50, 1, 10_000);
+
+if (aiEnabled) {
+  if (aiProvider !== 'openai-compatible') {
+    errors.push('AI_PROVIDER must be "openai-compatible" when AI_ENABLED=true');
+  }
+  if (!aiModel) errors.push('AI_MODEL is required when AI_ENABLED=true');
+  if (!aiApiKey) errors.push('AI_API_KEY is required when AI_ENABLED=true');
+  let parsed = null;
+  try { parsed = new URL(aiBaseUrl); } catch (_) { parsed = null; }
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
+    errors.push('AI_API_BASE_URL must be a valid http(s) URL when AI_ENABLED=true');
+  }
+}
+
 const config = {
   env: nodeEnv,
   isProduction,
@@ -167,6 +203,21 @@ const config = {
     enabled: bool('JOBS_ENABLED', true),
     deadlineCron: str('DEADLINE_CRON', '0 8 * * *'),
     timezone: str('TIMEZONE', 'UTC'),
+  },
+
+  ai: {
+    enabled: aiEnabled,
+    provider: aiProvider,
+    baseUrl: aiBaseUrl.replace(/\/+$/, ''),
+    apiKey: aiApiKey,
+    model: aiModel,
+    timeoutMs: aiTimeoutMs,
+    maxInputChars: aiMaxInputChars,
+    maxOutputTokens: aiMaxOutputTokens,
+    maxTasksPerGeneration: aiMaxTasksPerGeneration,
+    dailyRequestLimit: aiDailyRequestLimit,
+    localModel: 'taskflow-local-rules-v1',
+    promptVersion: 'phase10-v1',
   },
 
   logging: {

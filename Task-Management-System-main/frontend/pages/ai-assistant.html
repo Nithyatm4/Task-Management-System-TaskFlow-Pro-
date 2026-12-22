@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Assistant — TaskFlow Pro</title>
+  <link rel="stylesheet" href="/assets/css/style.css" />
+  <link rel="stylesheet" href="/assets/css/ai.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="app-layout" id="app-layout"></div>
+
+<script src="/assets/js/api.js"></script>
+<script src="/assets/js/icons.js"></script>
+<script src="/assets/js/layout.js"></script>
+<script src="/assets/js/ai-ui.js"></script>
+<script>
+requireAuth();
+enforceMustChangePassword();
+
+const canUseAi = hasPermission('ai:use') || hasPermission('ai:review');
+const canReviewAi = hasPermission('ai:review');
+const canUseWorkloadAi = hasPermission('time:read:any');
+const canGlobalRiskAi = hasPermission('project:read:any');
+if (!canUseAi) {
+  window.location.href = '/pages/dashboard.html';
+}
+
+renderLayout(
+  'AI Assistant',
+  'Human-reviewed recommendations, rule-based risk indicators and capacity analysis',
+  'ai-assistant'
+);
+
+const esc = AiUI.esc;
+const state = {
+  status: null,
+  projects: [],
+  selected: null,
+  recs: [],
+  meta: { page: 1, limit: 12, total: 0, totalPages: 0 },
+  busy: false,
+};
+
+function val(id) {
+  const el = document.getElementById(id);
+  return el ? String(el.value || '').trim() : '';
+}
+
+function pageContent() {
+  const workspace = canReviewAi ? `
+    <div class="ai-section-title">
+      <h4>${icon('zap', 16)} Generate a recommendation</h4>
+      <span class="text-muted ai-small">Every generated result starts as <strong>Pending human review</strong> and never changes data on its own.</span>
+    </div>
+    <div class="ai-workspace-grid">
+      <div class="card ai-form-card">
+        <div class="card-header"><h4>${icon('list', 15)} Task plan generation</h4></div>
+        <div class="card-body">
+          <div class="form-group">
+            <label for="aiTaskProject">Project</label>
+            <select id="aiTaskProject"></select>
+          </div>
+          <div class="form-group">
+            <label for="aiTaskDescription">Project description *</label>
+            <textarea id="aiTaskDescription" rows="4" maxlength="5000" placeholder="Describe scope, deliverables, constraints and success criteria…"></textarea>
+          </div>
+          <div class="form-group">
+            <label for="aiTaskFocus">Focus (optional)</label>
+            <input id="aiTaskFocus" maxlength="200" placeholder="e.g. secure customer portal launch" />
+          </div>
+          <p class="ai-form-hint">Returns suggested tasks, subtasks, descriptions, dependencies, effort estimates and priorities. You select which suggestions to apply after human review.</p>
+          <button class="btn btn-sm btn-primary ai-generate-btn" onclick="generateTaskPlan()">${icon('zap', 13)} Generate task plan</button>
+        </div>
+      </div>
+
+      <div class="card ai-form-card">
+        <div class="card-header"><h4>${icon('file-text', 15)} Project summary</h4></div>
+        <div class="card-body">
+          <div class="form-group">
+            <label for="aiSummaryProject">Project</label>
+            <select id="aiSummaryProject"></select>
+          </div>
+          <div class="form-group">
+            <label for="aiSummaryFocus">Focus (optional)</label>
+            <input id="aiSummaryFocus" maxlength="200" placeholder="e.g. release readiness or blockers" />
+          </div>
+          <p class="ai-form-hint">Summarises completed work, pending tasks, blockers, progress and suggested next actions from records you are authorised to read.</p>
+          <button class="btn btn-sm btn-primary ai-generate-btn" onclick="generateSummary()">${icon('file-text', 13)} Generate project summary</button>
+        </div>
+      </div>
+
+      <div class="card ai-form-card">
+        <div class="card-header"><h4>${icon('alert-circle', 15)} Deadline risk analysis</h4></div>
+        <div class="card-body">
+          <div class="form-group">
+            <label for="aiRiskScope">Scope</label>
+            <select id="aiRiskScope" onchange="onRiskScopeChange()">
+              <option value="project">Selected project</option>
+              ${canGlobalRiskAi ? '<option value="global">Organisation-wide</option>' : ''}
+            </select>
+          </div>
+          <div class="form-group" id="aiRiskProjectGroup">
+            <label for="aiRiskProject">Project</label>
+            <select id="aiRiskProject"></select>
+          </div>
+          <p class="ai-form-hint">Always separates <strong>rule-based indicators</strong> (deterministic, computed from stored history, effort, dependencies and progress) from <strong>AI predictions</strong> (only shown when an external provider is configured).</p>
+          <button class="btn btn-sm btn-primary ai-generate-btn" onclick="generateRisk()">${icon('alert-circle', 13)} Analyze deadline risk</button>
+        </div>
+      </div>
+
+      <div class="card ai-form-card ${canUseWorkloadAi ? '' : 'ai-disabled-card'}">
+        <div class="card-header"><h4>${icon('users', 15)} Workload recommendations</h4></div>
+        <div class="card-body">
+          ${canUseWorkloadAi ? `
+            <div class="form-group">
+              <label for="aiWorkloadProject">Project (optional)</label>
+              <select id="aiWorkloadProject"></select>
+            </div>
+            <div class="form-group">
+              <label for="aiWorkloadWeek">Week starting (optional)</label>
+              <input id="aiWorkloadWeek" type="date" />
+            </div>
+            <p class="ai-form-hint">Suggests employees using recorded capacity, current assignments, project responsibilities and skills proxies. Suggestions are <strong>advisory only</strong> — no task is ever reassigned automatically.</p>
+            <button class="btn btn-sm btn-primary ai-generate-btn" onclick="generateWorkload()">${icon('users', 13)} Suggest allocations</button>
+          ` : `
+            <p class="ai-form-hint">${icon('lock', 13)} Workload recommendations require the <code>time:read:any</code> permission. You can still use the other assistant actions available to your role.</p>
+          `}
+        </div>
+      </div>
+    </div>` : `
+    <div class="card" style="margin-bottom:22px"><div class="card-body">
+      <p style="margin:0;color:#64748b;font-size:13px">${icon('lock', 14)} You can view recommendation history visible to you. Generating, reviewing and applying recommendations requires the <code>ai:review</code> permission.</p>
+    </div></div>`;
+
+  return `
+    <div class="ai-page">
+      <div id="aiStatusHost"><div class="loading">Loading assistant status…</div></div>
+      ${workspace}
+      <div class="ai-section-title">
+        <h4>${icon('clipboard-list', 16)} Recommendation history & human review</h4>
+        <span class="text-muted ai-small">Select a recommendation to inspect its evidence, review it or apply an accepted change.</span>
+      </div>
+      <div class="ai-history-layout">
+        <div class="card ai-history-pane">
+          <div class="ai-history-toolbar">
+            <div class="form-group">
+              <label for="aiFilterKind">Kind</label>
+              <select id="aiFilterKind">
+                <option value="">All kinds</option>
+                <option value="task_generation">Task plan</option>
+                <option value="priority">Priority</option>
+                <option value="deadline_risk">Deadline risk</option>
+                <option value="workload">Workload</option>
+                <option value="summary">Project summary</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="aiFilterStatus">Status</label>
+              <select id="aiFilterStatus">
+                <option value="">All statuses</option>
+                <option value="pending">Pending review</option>
+                <option value="accepted">Accepted</option>
+                <option value="rejected">Rejected</option>
+                <option value="applied">Applied</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="aiFilterProject">Project</label>
+              <select id="aiFilterProject"></select>
+            </div>
+            <button class="btn btn-sm btn-primary" onclick="loadHistory(1)">${icon('filter', 12)} Apply</button>
+            <button class="btn btn-sm btn-secondary" onclick="resetHistoryFilters()">Reset</button>
+          </div>
+          <div class="ai-history-list" id="aiHistoryList"><div class="loading">Loading recommendations…</div></div>
+          <div class="ai-history-pager" id="aiHistoryPager"></div>
+        </div>
+        <div class="card ai-detail-pane">
+          <div class="card-header"><h4>${icon('eye', 15)} Recommendation details</h4></div>
+          <div class="card-body" id="aiDetailPanel"><div class="empty-state"><p>Select a recommendation from the history list.</p></div></div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderStatus() {
+  const host = document.getElementById('aiStatusHost');
+  if (!host) return;
+  const s = state.status;
+  if (!s) {
+    host.innerHTML = '<div class="card"><div class="card-body"><p class="text-muted">Assistant status is unavailable.</p></div></div>';
+    return;
+  }
+  const local = s.mode === 'local';
+  const quota = s.quota || {};
+  const used = Number(quota.usedToday || 0);
+  const limit = Number(quota.dailyLimit || s.limits?.dailyRequestLimit || 1);
+  const pct = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
+  const modeIcon = local ? 'gauge' : 'zap';
+  host.innerHTML = `
+    <div class="card ai-status-card"><div class="card-body">
+      <div class="ai-status-top">
+        <div class="ai-status-copy">
+          <span class="ai-mode-pill ${local ? 'ai-mode-local' : 'ai-mode-external'}">${icon(modeIcon, 13)} ${local ? 'Local rule engine — not AI' : 'External AI provider configured'}</span>
+          <h4 style="margin-top:9px">${local ? 'Deterministic local analysis' : 'External AI generation with strict validation'}</h4>
+          <p>${esc(s.notice || '')}</p>
+        </div>
+        <div class="ai-status-copy" style="max-width:330px">
+          <p style="margin:0">${icon('shield-check', 13)} Outputs are validated before storage. AI recommendations never modify tasks or assignments without an explicit human review and apply step. Workload and risk analyses are advisory.</p>
+        </div>
+      </div>
+      <div class="ai-status-grid">
+        <div class="ai-status-tile"><span>Provider</span><strong>${esc(s.provider || '—')}</strong></div>
+        <div class="ai-status-tile"><span>Model</span><strong>${esc(s.model || '—')}</strong></div>
+        <div class="ai-status-tile"><span>Source label on results</span><strong>${local ? 'local_rule_engine' : 'external_ai'}</strong></div>
+        <div class="ai-status-tile"><span>Today's generations</span><strong>${used} / ${limit} used</strong></div>
+        <div class="ai-status-tile"><span>Max task suggestions</span><strong>${esc(s.limits?.maxTasksPerGeneration ?? '—')}</strong></div>
+        <div class="ai-status-tile"><span>Input character limit</span><strong>${esc(s.limits?.maxInputChars ?? '—')}</strong></div>
+        <div class="ai-status-tile"><span>Output token limit</span><strong>${esc(s.limits?.maxOutputTokens ?? '—')}</strong></div>
+        <div class="ai-status-tile"><span>Provider timeout</span><strong>${esc(s.limits?.timeoutMs ?? '—')} ms</strong></div>
+      </div>
+      <div style="margin-top:12px">
+        <div style="display:flex;justify-content:space-between;gap:10px;font-size:11px;color:#64748b">
+          <span>Daily request quota (UTC day, resets ${esc(AiUI.fmtDate(quota.resetsAt))})</span>
+          <span>${used} used · ${Number(quota.remainingToday || 0)} remaining</span>
+        </div>
+        <div class="ai-quota-track"><div class="ai-quota-fill ${pct >= 100 ? 'ai-quota-full' : ''}" style="width:${pct}%"></div></div>
+      </div>
+    </div></div>`;
+}
+
+async function loadStatus() {
+  try {
+    state.status = await apiV1.get('/ai/status');
+  } catch (error) {
+    state.status = null;
+    AiUI.notify(AiUI.errorMessage(error), 'error');
+  }
+  renderStatus();
+}
+
+function fillProjectSelect(id, placeholder) {
+  const select = document.getElementById(id);
+  if (!select) return;
+  const current = select.value;
+  const first = placeholder === null ? '' : `<option value="">${esc(placeholder)}</option>`;
+  select.innerHTML = first + state.projects.map((p) => `<option value="${p.id}">${esc(p.name)}${p.code ? ` (${esc(p.code)})` : ''}</option>`).join('');
+  if (current && Array.from(select.options).some((o) => o.value === current)) {
+    select.value = current;
+  }
+}
+
+function populateSelects() {
+  fillProjectSelect('aiTaskProject', null);
+  fillProjectSelect('aiSummaryProject', null);
+  fillProjectSelect('aiRiskProject', null);
+  fillProjectSelect('aiWorkloadProject', 'Organisation-wide (all visible open work)');
+  fillProjectSelect('aiFilterProject', 'All projects');
+  if (!state.projects.length) {
+    ['aiTaskProject', 'aiSummaryProject', 'aiRiskProject'].forEach((id) => {
+      const select = document.getElementById(id);
+      if (select) select.innerHTML = '<option value="">No projects available</option>';
+    });
+  }
+}
+
+async function loadProjects() {
+  try {
+    const rows = await apiV1.get('/projects?limit=100');
+    state.projects = Array.isArray(rows) ? rows : [];
+  } catch (error) {
+    state.projects = [];
+    AiUI.notify(`Projects could not be loaded: ${AiUI.errorMessage(error)}`, 'error');
+  }
+  populateSelects();
+  onRiskScopeChange();
+}
+
+function onRiskScopeChange() {
+  const scopeEl = document.getElementById('aiRiskScope');
+  const projectEl = document.getElementById('aiRiskProject');
+  const group = document.getElementById('aiRiskProjectGroup');
+  if (!scopeEl || !projectEl || !group) return;
+  const global = scopeEl.value === 'global';
+  projectEl.disabled = global;
+  group.style.opacity = global ? '0.55' : '1';
+}
+
+function historyQuery(page) {
+  const limit = 12;
+  const params = new URLSearchParams();
+  params.set('limit', String(limit));
+  params.set('offset', String((Math.max(1, page) - 1) * limit));
+  const kind = val('aiFilterKind');
+  const status = val('aiFilterStatus');
+  const project = val('aiFilterProject');
+  if (kind) params.set('kind', kind);
+  if (status) params.set('status', status);
+  if (project) params.set('project_id', project);
+  return params.toString();
+}
+
+function renderHistory() {
+  const list = document.getElementById('aiHistoryList');
+  const pager = document.getElementById('aiHistoryPager');
+  if (!list || !pager) return;
+  if (!state.recs.length) {
+    list.innerHTML = '<div class="empty-state" style="padding:34px 14px"><p>No recommendations match these filters.</p><span style="font-size:12px">Generate one above or clear the filters.</span></div>';
+    pager.innerHTML = '<span>0 recommendations</span>';
+    return;
+  }
+  list.innerHTML = state.recs.map((rec) => `
+    <div class="ai-rec-item ${state.selected && Number(state.selected.id) === Number(rec.id) ? 'active' : ''}" onclick="selectRecommendation(${Number(rec.id)})">
+      <div class="ai-rec-item-top">
+        ${AiUI.statusBadge(rec.status)}
+        ${AiUI.sourceBadge(rec.source, !rec.structured)}
+      </div>
+      <div class="ai-rec-item-title">${esc(AiUI.kindLabel(rec.kind))} <span class="ai-rec-id">#${rec.id}</span></div>
+      <div class="ai-rec-item-meta">
+        ${rec.projectId ? `Project #${esc(rec.projectId)}` : 'No project'}${rec.taskId ? ` · Task #${esc(rec.taskId)}` : ''}<br />
+        ${esc(rec.requestedBy?.name || 'Unknown requester')} · ${esc(AiUI.fmtDate(rec.createdAt))}
+      </div>
+    </div>`).join('');
+  const meta = state.meta || {};
+  const page = Number(meta.page || 1);
+  const pages = Math.max(1, Number(meta.totalPages || 0));
+  pager.innerHTML = `
+    <span>${Number(meta.total || 0)} recommendation(s) · page ${page} of ${pages}</span>
+    <span style="display:flex;gap:6px">
+      <button class="btn btn-sm btn-secondary" ${page <= 1 ? 'disabled' : ''} onclick="loadHistory(${page - 1})">${icon('chevron-left', 12)}</button>
+      <button class="btn btn-sm btn-secondary" ${page >= pages ? 'disabled' : ''} onclick="loadHistory(${page + 1})">${icon('chevron-right', 12)}</button>
+    </span>`;
+}
+
+async function loadHistory(page = 1, keepSelection = true) {
+  const list = document.getElementById('aiHistoryList');
+  if (list) list.innerHTML = '<div class="loading">Loading recommendations…</div>';
+  try {
+    const { data, meta } = await AiUI.fetchEnvelope('/ai/recommendations?' + historyQuery(page));
+    state.recs = Array.isArray(data) ? data : [];
+    state.meta = meta || {};
+    renderHistory();
+    if (!keepSelection || !state.selected) {
+      if (state.recs.length && !state.selected) {
+        await selectRecommendation(state.recs[0].id);
+      } else if (!state.recs.length && !state.selected) {
+        renderDetail();
+      }
+    }
+  } catch (error) {
+    state.recs = [];
+    state.meta = {};
+    if (list) list.innerHTML = `<div class="empty-state"><p>${esc(AiUI.errorMessage(error))}</p></div>`;
+    AiUI.notify(AiUI.errorMessage(error), 'error');
+  }
+}
+
+function renderDetail() {
+  const panel = document.getElementById('aiDetailPanel');
+  if (!panel) return;
+  if (!state.selected) {
+    panel.innerHTML = '<div class="empty-state"><p>Select a recommendation from the history list.</p></div>';
+    return;
+  }
+  panel.innerHTML = AiUI.renderRecommendation(state.selected, {
+    canReview: canReviewAi,
+    reviewFn: 'aiReviewSelected',
+    applyFn: 'aiApplySelected',
+    noteId: 'aiReviewNote',
+    selectable: true,
+  });
+}
+
+async function selectRecommendation(id) {
+  try {
+    state.selected = await apiV1.get(`/ai/recommendations/${Number(id)}`);
+    renderHistory();
+    renderDetail();
+  } catch (error) {
+    AiUI.notify(AiUI.errorMessage(error), 'error');
+  }
+}
+
+function resetHistoryFilters() {
+  ['aiFilterKind', 'aiFilterStatus', 'aiFilterProject'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  loadHistory(1);
+}
+
+function setGenerating(busy) {
+  state.busy = busy;
+  document.querySelectorAll('.ai-generate-btn').forEach((btn) => { btn.disabled = busy; });
+}
+
+async function afterGenerated(rec, message) {
+  state.selected = rec;
+  AiUI.notify(message, 'success');
+  await loadStatus();
+  await loadHistory(1, true);
+  renderDetail();
+}
+
+async function generateTaskPlan() {
+  if (state.busy) return;
+  const projectId = Number(val('aiTaskProject'));
+  const description = val('aiTaskDescription');
+  const focus = val('aiTaskFocus');
+  if (!projectId) return AiUI.notify('Choose a project first.', 'error');
+  if (description.length < 5) return AiUI.notify('Describe the project in at least 5 characters.', 'error');
+  setGenerating(true);
+  try {
+    const body = { description };
+    if (focus) body.focus = focus;
+    const rec = await apiV1.post(`/ai/projects/${projectId}/tasks/generate`, body);
+    await afterGenerated(rec, `Task plan #${rec.id} generated (${rec.source === 'external_ai' ? 'external AI' : 'local rule engine'}). Review it before applying.`);
+  } catch (error) {
+    AiUI.notify(AiUI.errorMessage(error), 'error');
+  } finally {
+    setGenerating(false);
+  }
+}
+
+async function generateSummary() {
+  if (state.busy) return;
+  const projectId = Number(val('aiSummaryProject'));
+  const focus = val('aiSummaryFocus');
+  if (!projectId) return AiUI.notify('Choose a project first.', 'error');
+  setGenerating(true);
+  try {
+    const body = {};
+    if (focus) body.focus = focus;
+    const rec = await apiV1.post(`/ai/projects/${projectId}/summary`, body);
+    await afterGenerated(rec, `Project summary #${rec.id} generated. It is advisory and requires review.`);
+  } catch (error) {
+    AiUI.notify(AiUI.errorMessage(error), 'error');
+  } finally {
+    setGenerating(false);
+  }
+}
+
+async function generateRisk() {
+  if (state.busy) return;
+  const scope = val('aiRiskScope') || 'project';
+  const body = {};
+  if (scope !== 'global') {
+    const projectId = Number(val('aiRiskProject'));
+    if (!projectId) return AiUI.notify('Choose a project for project-scoped risk analysis.', 'error');
+    body.project_id = projectId;
+  }
+  setGenerating(true);
+  try {
+    const rec = await apiV1.post('/ai/risk-analysis', body);
+    await afterGenerated(rec, `Deadline risk analysis #${rec.id} generated. Rule-based indicators and AI predictions are shown separately.`);
+  } catch (error) {
+    AiUI.notify(AiUI.errorMessage(error), 'error');
+  } finally {
+    setGenerating(false);
+  }
+}
+
+async function generateWorkload() {
+  if (state.busy) return;
+  if (!canUseWorkloadAi) return AiUI.notify('Workload recommendations require time:read:any.', 'error');
+  const body = {};
+  const projectId = Number(val('aiWorkloadProject'));
+  const weekStart = val('aiWorkloadWeek');
+  if (projectId) body.project_id = projectId;
+  if (weekStart) body.week_start = weekStart;
+  setGenerating(true);
+  try {
+    const rec = await apiV1.post('/ai/workload-recommendations', body);
+    await afterGenerated(rec, `Workload recommendations #${rec.id} generated. Advisory only — no assignments changed.`);
+  } catch (error) {
+    AiUI.notify(AiUI.errorMessage(error), 'error');
+  } finally {
+    setGenerating(false);
+  }
+}
+
+async function aiReviewSelected(decision) {
+  if (!canReviewAi || !state.selected) return;
+  const id = Number(state.selected.id);
+  const noteEl = document.getElementById('aiReviewNote');
+  const note = noteEl ? noteEl.value.trim() : '';
+  if (note.length > 500) return AiUI.notify('Review note must be 500 characters or fewer.', 'error');
+  try {
+    const body = { decision };
+    if (note) body.note = note;
+    const updated = await apiV1.post(`/ai/recommendations/${id}/review`, body);
+    state.selected = updated;
+    AiUI.notify(`Recommendation #${id} ${decision === 'accept' ? 'accepted' : 'rejected'} by human review.`, 'success');
+    await loadHistory(Number(state.meta.page || 1), true);
+    renderDetail();
+  } catch (error) {
+    AiUI.notify(AiUI.errorMessage(error), 'error');
+  }
+}
+
+async function aiApplySelected() {
+  if (!canReviewAi || !state.selected) return;
+  const rec = state.selected;
+  if (rec.status !== 'accepted') return AiUI.notify('Only an accepted recommendation can be applied.', 'error');
+  if (!rec.structured || !['task_generation', 'priority'].includes(rec.kind)) {
+    return AiUI.notify('This recommendation is advisory only and cannot be applied.', 'error');
+  }
+  const body = {};
+  if (rec.kind === 'task_generation') {
+    const refs = AiUI.collectRefs('#aiDetailPanel');
+    if (!refs.length) return AiUI.notify('Select at least one suggested task to apply.', 'error');
+    body.refs = refs;
+    if (!confirm(`Apply ${refs.length} selected task suggestion(s) to project #${rec.projectId}? This will create real tasks.`)) return;
+  } else if (!confirm(`Apply the suggested priority "${rec.result?.suggestedPriority}" to task #${rec.taskId}?`)) {
+    return;
+  }
+  try {
+    const result = await apiV1.post(`/ai/recommendations/${rec.id}/apply`, body);
+    state.selected = result.recommendation;
+    AiUI.notify(rec.kind === 'task_generation'
+      ? `Recommendation #${rec.id} applied: ${result.application.taskCount} task(s) created.`
+      : `Recommendation #${rec.id} applied to task #${rec.taskId}.`, 'success');
+    await loadHistory(Number(state.meta.page || 1), true);
+    renderDetail();
+  } catch (error) {
+    AiUI.notify(AiUI.errorMessage(error), 'error');
+  }
+}
+
+async function init() {
+  document.getElementById('page-content').innerHTML = pageContent();
+  await Promise.all([loadStatus(), loadProjects()]);
+  await loadHistory(1, true);
+}
+
+init();
+</script>
+</body>
+</html>

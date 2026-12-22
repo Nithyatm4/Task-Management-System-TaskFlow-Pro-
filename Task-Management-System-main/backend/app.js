@@ -38,6 +38,7 @@ const notificationRoutes = require('./modules/notifications/notifications.routes
 const healthRoutes = require('./modules/health/health.routes');
 const analyticsRoutes = require('./modules/analytics/analytics.routes');
 const auditRoutes = require('./modules/audit/audit.routes');
+const aiRoutes = require('./modules/ai/ai.routes');
 
 function buildApiRouter() {
   const router = express.Router();
@@ -52,6 +53,7 @@ function buildApiRouter() {
   router.use('/notifications', notificationRoutes.router);
   router.use('/analytics', analyticsRoutes);
   router.use('/audit', auditRoutes);
+  router.use('/ai', aiRoutes);
   router.use('/health', healthRoutes);
 
   return router;

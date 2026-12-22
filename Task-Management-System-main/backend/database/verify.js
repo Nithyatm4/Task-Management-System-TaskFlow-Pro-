@@ -42,6 +42,7 @@ const EXPECTED_INDEXES = [
   ['audit_logs', 'idx_audit_logs_entity'],
   ['project_milestones', 'idx_milestones_project'],
   ['project_milestones', 'idx_milestones_due'],
+  ['ai_recommendations', 'idx_ai_recommendations_requester'],
 ];
 
 const EXPECTED_ROLES = [

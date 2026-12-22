@@ -21,6 +21,8 @@ const ADMIN_ACTIONS = [
   'task_created', 'task_updated', 'task_deleted', 'task_assigned',
   'deadline_changed', 'task_approval_requested', 'task_approval_approved',
   'task_approval_rejected',
+  'ai_recommendation_generated', 'ai_recommendation_reviewed',
+  'ai_recommendation_applied',
 ];
 
 const ADMIN_ACTION_PLACEHOLDERS = ADMIN_ACTIONS.map(() => '?').join(', ');
@@ -29,6 +31,7 @@ const ADMIN_ACTION_PLACEHOLDERS = ADMIN_ACTIONS.map(() => '?').join(', ');
 const ENTITY_TYPES = [
   'task', 'project', 'project_milestone', 'user', 'team', 'department',
   'timesheet', 'time_entry', 'session', 'comment', 'attachment',
+  'ai_recommendation',
 ];
 
 async function summary({ from, to } = {}) {

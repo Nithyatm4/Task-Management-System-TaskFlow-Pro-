@@ -108,6 +108,7 @@ INSERT OR IGNORE INTO role_permissions (role_code, permission_code) VALUES
   ('project_manager', 'approval:request'),
   ('project_manager', 'approval:decide'),
   ('project_manager', 'ai:use'),
+  ('project_manager', 'ai:review'),
   ('project_manager', 'notification:read:own'),
   ('project_manager', 'notification:manage:own'),
   ('project_manager', 'activity:read:own'),
