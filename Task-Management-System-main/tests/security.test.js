@@ -143,9 +143,9 @@ test('XSS payloads stay data in JSON responses and standard security headers are
   assert.equal(evilOrigin.status, 403);
   assert.equal(evilOrigin.body.error.code, 'CORS_BLOCKED');
   assert.equal(evilOrigin.headers.get('access-control-allow-origin'), null);
-  const sameOrigin = await h.api('GET', '/health', { headers: { Origin: 'http://127.0.0.1' } });
+  const sameOrigin = await h.api('GET', '/health', { headers: { Origin: h.origin } });
   assert.equal(sameOrigin.status, 200);
-  assert.equal(sameOrigin.headers.get('access-control-allow-origin'), 'http://127.0.0.1');
+  assert.equal(sameOrigin.headers.get('access-control-allow-origin'), h.origin);
 
   // Diagnostic/health response does not expose database internals or config secrets.
   const ready = await h.api('GET', '/health/ready');

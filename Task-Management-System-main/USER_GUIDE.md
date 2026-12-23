@@ -19,10 +19,13 @@ optional AI assistant that never changes data without human approval.
 4. Use **Profile** (top-right/user menu) to update your details, change your
    password, review active sessions and sign out. Sign out of shared computers.
 
-Forgot password: choose **Forgot password** on the login screen, enter your
-e-mail and follow the reset link/token instructions. If e-mail delivery is not
-configured in your environment, ask an administrator to reset your password.
-Password reset request responses are intentionally generic for security.
+Forgot password: choose **Forgot password** on the login screen and enter your
+e-mail address. If the account exists and e-mail delivery is configured, a
+one-time reset link is sent to your inbox. Open the link, choose a new password
+(twice), then sign in with the new password; existing sessions are signed out.
+The link expires and can be used only once. If e-mail delivery is not configured
+in your environment, ask an administrator to reset your password. Password
+reset request responses are intentionally generic for security.
 
 ### Roles at a glance
 

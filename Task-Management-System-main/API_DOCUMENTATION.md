@@ -154,7 +154,7 @@ strict Zod schemas on several endpoints, so use documented names.
 |---|---|---|
 | POST | `/auth/register` | Public; creates a `viewer`; password policy enforced; can be disabled in production policy |
 | POST | `/auth/login` | Public; returns `token`, user, session info; auth rate limit |
-| POST | `/auth/forgot-password` | Public; generic response; in non-production may return a dev reset token only when configured; production sends e-mail if SMTP enabled |
+| POST | `/auth/forgot-password` | Public; always returns a generic response; when the account is active and SMTP is configured, e-mails a one-time reset link to `/pages/reset-password.html?token=...`; raw token is never returned in the API response |
 | POST | `/auth/reset-password` | Public; single-use hashed reset token |
 | GET | `/auth/profile` | Own profile |
 | PUT | `/auth/profile` | Update own name/phone/avatar fields as allowed |

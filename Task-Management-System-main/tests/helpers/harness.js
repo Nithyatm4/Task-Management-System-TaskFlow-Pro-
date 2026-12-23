@@ -69,6 +69,18 @@ async function createHarness(options = {}) {
   const uploadDir = path.join(tempDir, 'uploads');
   fs.mkdirSync(uploadDir, { recursive: true });
 
+  // Reserve the real loopback address first so APP_URL matches the browser's
+  // Origin header (including the ephemeral port). Same-origin CORS uses that
+  // exact origin when CORS_ORIGINS is empty.
+  const server = http.createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const port = server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const baseUrl = `${origin}/api/v1`;
+
   const env = {
     NODE_ENV: 'test',
     DB_FILE: dbFile,
@@ -78,7 +90,7 @@ async function createHarness(options = {}) {
     AI_ENABLED: 'false',
     AI_API_KEY: '',
     UPLOAD_DIR: uploadDir,
-    APP_URL: 'http://127.0.0.1',
+    APP_URL: origin,
     LOG_LEVEL: 'error',
     LOG_PRETTY: 'false',
     RATE_LIMIT_MAX: '100000',
@@ -132,14 +144,7 @@ async function createHarness(options = {}) {
 
   const createApp = require(path.join(ROOT, 'backend', 'app'));
   const app = createApp();
-  const server = http.createServer(app);
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const port = server.address().port;
-  const origin = `http://127.0.0.1:${port}`;
-  const baseUrl = `${origin}/api/v1`;
+  server.on('request', app);
 
   let projectSequence = 0;
   const uniqueCode = (prefix = 'TST') => {

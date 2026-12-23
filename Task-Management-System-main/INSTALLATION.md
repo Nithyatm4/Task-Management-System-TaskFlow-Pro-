@@ -164,8 +164,11 @@ npm run health:check
 
 `npm test` is safe alongside a development database: every test process creates
 its own temporary database, upload directory, random test JWT secret and
-ephemeral loopback port. See [`TESTING_REPORT.md`](TESTING_REPORT.md) for the
-latest recorded results.
+ephemeral loopback port. If Chrome or Edge is installed, the suite also runs a
+real-browser smoke test for login, forgot-password and reset-password pages;
+otherwise that single test is skipped. Set `BROWSER_PATH` (or `CHROME_PATH`) to
+an explicit Chromium-based executable to enable it. See
+[`TESTING_REPORT.md`](TESTING_REPORT.md) for the latest recorded results.
 
 ---
 

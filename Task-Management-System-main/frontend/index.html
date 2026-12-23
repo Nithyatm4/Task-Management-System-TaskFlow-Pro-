@@ -52,17 +52,28 @@
   requireGuest();
 
   function show(el, on) { el.style.display = on ? 'block' : 'none'; }
-  function showForgot() { show(document.getElementById('loginForm'), false); show(document.getElementById('forgotForm'), true); }
-  function showLogin()  { show(document.getElementById('forgotForm'), false); show(document.getElementById('loginForm'), true); }
+  function showForgot() {
+    show(document.getElementById('loginForm'), false);
+    show(document.getElementById('forgotForm'), true);
+    show(document.getElementById('errorMsg'), false);
+    show(document.getElementById('okMsg'), false);
+  }
+  function showLogin() {
+    show(document.getElementById('forgotForm'), false);
+    show(document.getElementById('loginForm'), true);
+    show(document.getElementById('errorMsg'), false);
+    show(document.getElementById('okMsg'), false);
+  }
 
-  function error(msg) { const el = document.getElementById('errorMsg'); el.textContent = msg; show(el, true); }
-  function success(msg) { const el = document.getElementById('okMsg'); el.textContent = msg; show(el, true); }
+  function error(msg) { const el = document.getElementById('errorMsg'); el.textContent = msg; show(el, true); show(document.getElementById('okMsg'), false); }
+  function success(msg) { const el = document.getElementById('okMsg'); el.textContent = msg; show(el, true); show(document.getElementById('errorMsg'), false); }
 
   async function doLogin() {
     const email = document.getElementById('email').value.trim();
     const password = document.getElementById('password').value;
     const btn = document.getElementById('loginBtn');
-    document.getElementById('errorMsg').style.display = 'none';
+    show(document.getElementById('errorMsg'), false);
+    show(document.getElementById('okMsg'), false);
     if (!email || !password) { error('Please enter email and password'); return; }
     btn.textContent = 'Signing in...'; btn.disabled = true;
     try {
@@ -81,13 +92,15 @@
   async function doForgot() {
     const email = document.getElementById('forgotEmail').value.trim();
     const btn = document.getElementById('forgotBtn');
-    document.getElementById('errorMsg').style.display = 'none';
+    show(document.getElementById('errorMsg'), false);
+    show(document.getElementById('okMsg'), false);
     if (!email) { error('Please enter your account email'); return; }
     btn.textContent = 'Sending...'; btn.disabled = true;
     try {
       // The response is intentionally generic (no user enumeration).
       await apiV1.post('/auth/forgot-password', { email });
       show(document.getElementById('forgotForm'), false);
+      show(document.getElementById('loginForm'), true);
       success('If the account exists, a one-time reset link was generated and e-mailed to you.');
       btn.textContent = 'Send Reset Link'; btn.disabled = false;
     } catch (e) {

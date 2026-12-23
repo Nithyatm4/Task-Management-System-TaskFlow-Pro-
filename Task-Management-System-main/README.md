@@ -73,6 +73,11 @@ It began as a student DBMS project and was rebuilt in phases:
     environment template and the complete documentation set (installation,
     architecture, database, API, user guide, testing report, deployment guide).
 
+Follow-up hardening after Phase 11 upgraded `zod` to v4, `nodemailer` to v11
+and `node-cron` to v4 (clearing the remaining dependency advisories), added the
+missing reset-password page, fixed the forgot-password form's return to sign-in,
+and added upgrade-compatibility plus real-browser smoke tests.
+
 The original MySQL target has been replaced by **SQLite** so the system runs with
 no database server, no credentials and no setup beyond `npm install`. The reasoning
 and the full dialect mapping are in `docs/DATABASE_SQLITE.md`.
@@ -258,8 +263,9 @@ Task-Management-System-main/
 | `npm run db:verify` | report schema, indexes, roles, views, triggers, integrity |
 | `npm run check` | syntax-check server/scripts and load the app without opening a port |
 | `npm run env:check` | validate the active environment (production rules included) |
-| `npm test` | run all isolated test suites (unit, integration, security, performance, deployment) |
-| `npm run test:unit` / `test:integration` / `test:security` / `test:performance` / `test:deployment` | run one test category |
+| `npm test` | run all isolated test suites (unit, integration, security, performance, deployment, upgrade compatibility, browser smoke if Chrome/Edge is installed) |
+| `npm run test:unit` / `test:integration` / `test:security` / `test:performance` / `test:deployment` | run one test category (`test:deployment` includes upgrade compatibility) |
+| `npm run test:ui` | run the Chrome/Edge DevTools Protocol browser smoke test (set `BROWSER_PATH`/`CHROME_PATH` if auto-detection fails) |
 | `npm run backup` | consistent online SQLite snapshot (`VACUUM INTO` + integrity check + retention) |
 | `npm run health:check` | check `/api/v1/health` and `/api/v1/health/ready` (exit 0/1) |
 
@@ -300,10 +306,9 @@ Task-Management-System-main/
 
 ## Future Improvements
 
-* Upgrade `zod` to v4, `nodemailer` to v11 and `node-cron`/`uuid` to remove the
-  remaining advisory warnings (see `TESTING_REPORT.md`; requires regression work).
-* Run the browser UI smoke suite against a real external AI provider and real
-  SMTP delivery in a staging environment.
+* Expand the browser smoke suite (currently core auth/dashboard/reset flow) to
+  cover modals, Kanban drag/drop, downloads and realtime notifications, and run
+  it against a real external AI provider and real SMTP delivery in staging.
 * Real PostgreSQL adapter for multi-instance deployments (SQLite is deliberately
   single-host for this release).
 * Automated off-host backup replication and upload-directory malware scanning.

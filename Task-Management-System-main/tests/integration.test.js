@@ -132,6 +132,16 @@ test('auth flow: registration hardening, profile, session rotation, password cha
   assert.match(resetRows[0].token_hash, /^[a-f0-9]{64}$/);
   assert.ok(!Object.values(forgotKnown.body.data).includes(resetRows[0].token_hash));
 
+  // The reset link targets a real page, and the server never echoes the raw
+  // token into the HTML (the client reads it from the URL query string).
+  const resetMarker = 'RESET_PAGE_MARKER_DO_NOT_ECHO';
+  const resetPage = await fetch(`${h.origin}/pages/reset-password.html?token=${resetMarker}`);
+  assert.equal(resetPage.status, 200);
+  const resetHtml = await resetPage.text();
+  assert.match(resetHtml, /id="resetForm"/);
+  assert.match(resetHtml, /\/auth\/reset-password/);
+  assert.ok(!resetHtml.includes(resetMarker), 'server must not echo the reset token into HTML');
+
   // Logout-all revokes every live session.
   const logoutAll = await h.api('POST', '/auth/logout-all', { token: thirdToken });
   assert.equal(logoutAll.status, 200);

@@ -425,8 +425,12 @@ to run after upgrades.
    `scripts/check-env.js`, run `backend/database/migrate.js` (idempotent,
    forward-only, transactional per migration), then `db:verify`.
 4. Start the service and run `health:check`; perform role smoke checks.
-   `npm test` on a staging/copy environment; tests are isolated and never
-   mutate production data, but avoid running them on a tiny production host
+   Run `npm test` on a staging/copy environment (not the live production data
+   directory); tests are isolated and never mutate production data. Use a
+   staging install with dev dependencies (`npm ci`, which includes the
+   test-only `socket.io-client`). With Chrome, Chromium or Edge installed the
+   suite also runs the core browser smoke test; set `BROWSER_PATH`/`CHROME_PATH`
+   if auto-detection fails. Avoid running tests on a tiny production host
    during peak traffic.
 5. Rollback: application code rollback is possible only if the new release
    made no incompatible schema change. Since migrations are forward-only, the
@@ -438,6 +442,9 @@ Routine maintenance:
 * Run `npm run backup` or the systemd timer daily; verify off-host copy.
 * Check `systemctl status`, health timer, disk/WAL usage, TLS certificate
   renewal, and apply Node/Nginx OS security updates on a cadence.
+* Review `npm audit --omit=dev` and rerun `npm test` after dependency updates.
+  The 2026-12-23 release reports **0 known production dependency advisories**
+  after upgrading `zod`, `nodemailer` and `node-cron` (see `TESTING_REPORT.md`).
 * Review audit logs/verify chain and AI/SMTP settings periodically.
 * Keep one TaskFlow process and one SQLite writer host. Do not run the backup
   script and an offline schema migration simultaneously; online backup is safe
@@ -503,9 +510,10 @@ but the Linux templates do not apply directly:
 - [ ] SMTP tested if enabled; AI provider tested/approved if enabled; daily
       quota and acceptance workflow understood
 - [ ] Rollback/restore procedure documented and backup snapshot retained
-- [ ] Known limitations reviewed (`TESTING_REPORT.md`): browser UI smoke,
-      real SMTP/external AI staging tests, dependency major upgrades, CSP
-      inline-script restriction, single-host SQLite scope
+- [ ] Known limitations reviewed (`TESTING_REPORT.md`): expand browser smoke
+      to full role/modals/Kanban/realtime coverage, real SMTP/external AI
+      staging tests, CSP inline-script restriction, single-host SQLite scope
+      (dependency audit is currently 0 advisories; recheck at go-live)
 
 Do not announce production readiness until the checklist is complete on the
 actual host and the acceptance tests in [`TESTING_REPORT.md`](TESTING_REPORT.md)
